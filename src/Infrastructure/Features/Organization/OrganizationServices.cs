@@ -272,6 +272,9 @@ public sealed class CompanyService(SubscriptionService subscriptions)
         {
             throw AppException.Conflict("COMPANY_NIP_EXISTS", "Firma o tym NIP już istnieje w biurze.");
         }
+        // The new company joins this transaction's RLS scope (as it will be in the creator's next request context): the creator holds
+        // OfficeCompaniesManage, verified above. Without this, company-scoped rows (settings) could not be created atomically.
+        await s.ExecuteAsync("SELECT set_config('app.company_ids', array_append(app.company_ids(), @id)::text, true)", new { id });
         await s.ExecuteAsync("INSERT INTO app.company_settings (tenant_id, company_id, updated_by) VALUES (app.tenant_id(), @id, @u)", new { id, u = s.Context.UserId });
         var ceiling = RolePermissions.CompanyCeiling(s.Context.Role ?? OfficeRole.ReadOnly);
         if (ceiling != Permission.None)
@@ -312,7 +315,7 @@ public sealed class CompanyService(SubscriptionService subscriptions)
               updated_at = now(), updated_by = @user, version = version + 1
             WHERE company_id = @companyId AND version = @Version
             """, new { u.ReconAmountTolerance, u.ReconRequirePosted, u.KsefWriteEnvironment, u.DefaultCurrency, u.AiEnabled, aiMode, user = s.Context.UserId, companyId, u.Version });
-        if (n == 0) throw AppException.Conflict("STALE_VERSION", "Ustawienia zmieniły się w międzyczasie — odśwież i spróbuj ponownie.");
+        if (n == 0) throw AppException.Conflict("VERSION_CONFLICT", "Ustawienia zmieniły się w międzyczasie — odśwież i spróbuj ponownie.");
         await s.AuditAsync("company.settings_updated", "company", companyId.ToString(), companyId, new { u.KsefWriteEnvironment, aiMode, u.ReconRequirePosted });
     }
 
@@ -330,7 +333,7 @@ public sealed class CompanyService(SubscriptionService subscriptions)
               updated_at = now(), updated_by = @user, version = version + 1
             WHERE company_id = @companyId AND version = @Version
             """, new { l1, l2, acct, user = s.Context.UserId, companyId, u.Version });
-        if (n == 0) throw AppException.Conflict("STALE_VERSION", "Ustawienia zmieniły się w międzyczasie — odśwież i spróbuj ponownie.");
+        if (n == 0) throw AppException.Conflict("VERSION_CONFLICT", "Ustawienia zmieniły się w międzyczasie — odśwież i spróbuj ponownie.");
         await s.AuditAsync("company.seller_profile_updated", "company", companyId.ToString(), companyId, new { bankAccountSet = acct is not null });
     }
 

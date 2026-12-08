@@ -32,6 +32,8 @@ public sealed class PostgresFixture : IAsyncLifetime
     public Db GatewayRead { get; private set; } = null!;
     public Db GatewayWrite { get; private set; } = null!;
     public string OwnerConnectionString { get; private set; } = "";
+    public string AppConnectionString { get; private set; } = "";
+    public string WorkerConnectionString { get; private set; } = "";
     public string AdminDbConnectionString { get; private set; } = "";
     public TenantKeyRing Keys { get; } = new(new LocalMasterKeyProvider(RandomNumberGenerator.GetBytes(32), "local:test"), TimeProvider.System);
     public string BlobRoot { get; } = Path.Combine(Path.GetTempPath(), "ios-blobs-" + Guid.NewGuid().ToString("N"));
@@ -61,8 +63,10 @@ public sealed class PostgresFixture : IAsyncLifetime
         await RoleBootstrapper.BootstrapAsync(AdminDbConnectionString, Passwords);
         OwnerConnectionString = With(AdminConnectionString, DatabaseName, "invoiceos_owner", Passwords.Owner);
         Migrations = await MigrationRunner.MigrateAsync(OwnerConnectionString);
-        App = new Db(With(AdminConnectionString, DatabaseName, "invoiceos_app", Passwords.App), DbRole.App);
-        Worker = new Db(With(AdminConnectionString, DatabaseName, "invoiceos_worker", Passwords.Worker), DbRole.Worker);
+        AppConnectionString = With(AdminConnectionString, DatabaseName, "invoiceos_app", Passwords.App);
+        WorkerConnectionString = With(AdminConnectionString, DatabaseName, "invoiceos_worker", Passwords.Worker);
+        App = new Db(AppConnectionString, DbRole.App);
+        Worker = new Db(WorkerConnectionString, DbRole.Worker);
         GatewayRead = new Db(With(AdminConnectionString, DatabaseName, "invoiceos_gw_read", Passwords.GatewayRead), DbRole.GatewayRead);
         GatewayWrite = new Db(With(AdminConnectionString, DatabaseName, "invoiceos_gw_write", Passwords.GatewayWrite), DbRole.GatewayWrite);
     }

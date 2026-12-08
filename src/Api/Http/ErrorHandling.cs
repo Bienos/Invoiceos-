@@ -13,7 +13,7 @@ namespace InvoiceOS.Api.Http;
 /// Maps exceptions to RFC 9457 problem details with a stable machine code. Never echoes exception messages from the database or
 /// external systems (they can contain values); logs only type, code and trace id.
 /// </summary>
-public sealed partial class ErrorHandler(ILogger<ErrorHandler> log, IProblemDetailsService problems) : IExceptionHandler
+public sealed partial class ErrorHandler(ILogger<ErrorHandler> log, IProblemDetailsService problems, IHostEnvironment env) : IExceptionHandler
 {
     [GeneratedRegex("^[A-Z][A-Z0-9_]{2,60}$", RegexOptions.CultureInvariant)]
     private static partial Regex CodePattern();
@@ -23,7 +23,9 @@ public sealed partial class ErrorHandler(ILogger<ErrorHandler> log, IProblemDeta
         var ctx = httpContext;
         var ex = exception;
         var (status, code, title, issues) = Map(ex);
-        if (status >= 500) log.LogError("Unhandled {Type} code={Code} trace={Trace}", ex.GetType().Name, code, ctx.TraceIdentifier);
+        // Full exception details only outside production (synthetic data); production logs carry type/code/trace only.
+        if (status >= 500 && (env.IsDevelopment() || env.IsEnvironment("Testing"))) log.LogError(ex, "Unhandled {Type} code={Code} trace={Trace}", ex.GetType().Name, code, ctx.TraceIdentifier);
+        else if (status >= 500) log.LogError("Unhandled {Type} code={Code} trace={Trace}", ex.GetType().Name, code, ctx.TraceIdentifier);
         else log.LogInformation("Request failed {Status} code={Code} trace={Trace}", status, code, ctx.TraceIdentifier);
         ctx.Response.StatusCode = status;
         var pd = new ProblemDetails { Status = status, Title = title, Type = "https://invoiceos.example/errors/" + code.ToLowerInvariant() };

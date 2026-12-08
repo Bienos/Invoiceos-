@@ -107,6 +107,8 @@ public static class DependencyInjection
         services.AddSingleton<AiSuggestionService>();
         services.AddSingleton<TodayService>();
         services.AddSingleton<Jobs.JobClient>();
+        services.AddSingleton<Jobs.JobRunner>();
+        services.AddSingleton<Jobs.JobScheduler>();
         return services;
     }
 }

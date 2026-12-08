@@ -522,7 +522,7 @@ public sealed class FindingService
             var row = await s.QuerySingleOrDefaultAsync<(string Status, string Severity, int Version)>(
                 "SELECT review_status, severity, version FROM app.findings WHERE company_id = @c AND id = @id FOR UPDATE", new { c = item.CompanyId, id = item.FindingId });
             if (row.Status is null) { results.Add(new(item.FindingId, "NOT_FOUND", null)); continue; }
-            if (row.Version != item.ExpectedVersion) { results.Add(new(item.FindingId, "CONFLICT", "VERSION_CHANGED")); continue; }
+            if (row.Version != item.ExpectedVersion) { results.Add(new(item.FindingId, "CONFLICT", "VERSION_CONFLICT")); continue; }
             try
             {
                 if (r.Action == "ASSIGN")
@@ -679,7 +679,7 @@ public sealed class MonthEndService(ObjectStorage storage, TimeProvider time)
         var r = await ReadinessAsync(s, companyId, period);
         var (from, to) = ParsePeriod(period);
         var json = DbSession.ToJson(r);
-        var hash = Hashing.Sha256Hex(json);
+        var snapshotHash = Hashing.Sha256Hex(json);
 
         var csv = new StringBuilder();
         csv.Append((char)0xFEFF);
@@ -695,9 +695,12 @@ public sealed class MonthEndService(ObjectStorage storage, TimeProvider time)
         csv.AppendLine("rozbieznosc;kod;waga;status;powod;roznica;waluta;id");
         foreach (var f in findings)
             csv.AppendLine(CultureInfo.InvariantCulture, $"rozbieznosc;{f.Code};{f.Severity};{f.Status};{f.Reason};{(f.Delta is { } d ? DecimalText.Format2(d) : "")};{f.Currency};{f.Id}");
-        csv.AppendLine(CultureInfo.InvariantCulture, $"integralnosc;SHA256;;{hash};");
+        csv.AppendLine(CultureInfo.InvariantCulture, $"integralnosc;SHA256_STANU_GOTOWOSCI;;{snapshotHash};");
 
-        var obj = await storage.PutBytesAsync(s, companyId, "EXPORT", "text/csv; charset=utf-8", Encoding.UTF8.GetBytes(csv.ToString()));
+        // report_hash is the SHA-256 of the exact bytes the user downloads, so the file can be verified independently.
+        var bytes = Encoding.UTF8.GetBytes(csv.ToString());
+        var hash = Hashing.Sha256Hex(bytes);
+        var obj = await storage.PutBytesAsync(s, companyId, "EXPORT", "text/csv; charset=utf-8", bytes);
         var id = Guid.CreateVersion7();
         await s.ExecuteAsync("""
             INSERT INTO app.month_end_reports (tenant_id, company_id, id, period, readiness, report, report_hash, export_object_id, created_by)

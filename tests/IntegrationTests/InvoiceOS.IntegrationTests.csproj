@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Infrastructure/InvoiceOS.Infrastructure.csproj" />
+    <ProjectReference Include="../../src/Api/InvoiceOS.Api.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" />

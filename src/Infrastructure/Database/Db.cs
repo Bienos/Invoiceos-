@@ -36,6 +36,10 @@ public static class DapperSetup
         if (Interlocked.Exchange(ref _done, 1) == 1) return;
         SqlMapper.AddTypeHandler(new DateOnlyHandler());
         SqlMapper.AddTypeHandler(new NullableDateOnlyHandler());
+        SqlMapper.AddTypeHandler(new DateTimeOffsetHandler());
+        SqlMapper.AddTypeHandler(new NullableDateTimeOffsetHandler());
+        SqlMapper.AddTypeHandler(new ArrayHandler<string>());
+        SqlMapper.AddTypeHandler(new ArrayHandler<Guid>());
         DefaultTypeMap.MatchNamesWithUnderscores = true;
     }
 
@@ -53,6 +57,41 @@ public static class DapperSetup
             parameter.DbType = DbType.Date;
             parameter.Value = value;
         }
+    }
+
+    /// <summary>timestamptz is read by Npgsql as UTC DateTime; DTOs use DateTimeOffset. Writes are normalized to UTC (Npgsql rejects other offsets).</summary>
+    private sealed class DateTimeOffsetHandler : SqlMapper.TypeHandler<DateTimeOffset>
+    {
+        public override DateTimeOffset Parse(object value) => value switch
+        {
+            DateTimeOffset d => d,
+            DateTime dt => new DateTimeOffset(dt.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : dt.ToUniversalTime()),
+            _ => DateTimeOffset.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!, CultureInfo.InvariantCulture),
+        };
+
+        public override void SetValue(IDbDataParameter parameter, DateTimeOffset value) => parameter.Value = value.ToUniversalTime();
+    }
+
+    private sealed class NullableDateTimeOffsetHandler : SqlMapper.TypeHandler<DateTimeOffset?>
+    {
+        private static readonly DateTimeOffsetHandler Inner = new();
+        public override DateTimeOffset? Parse(object value) => value is null or DBNull ? null : Inner.Parse(value);
+
+        public override void SetValue(IDbDataParameter parameter, DateTimeOffset? value) =>
+            parameter.Value = value.HasValue ? value.Value.ToUniversalTime() : DBNull.Value;
+    }
+
+    /// <summary>PostgreSQL arrays (text[], uuid[]) map to CLR arrays; reported field type is System.Array, so constructor mapping needs a handler.</summary>
+    private sealed class ArrayHandler<T> : SqlMapper.TypeHandler<T[]>
+    {
+        public override T[] Parse(object value) => value switch
+        {
+            T[] a => a,
+            Array a => a.Cast<T>().ToArray(),
+            _ => throw new InvalidCastException("Unexpected array value."),
+        };
+
+        public override void SetValue(IDbDataParameter parameter, T[]? value) => parameter.Value = (object?)value ?? DBNull.Value;
     }
 
     private sealed class NullableDateOnlyHandler : SqlMapper.TypeHandler<DateOnly?>

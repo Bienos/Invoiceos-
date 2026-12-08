@@ -1,0 +1,245 @@
+using Dapper;
+using InvoiceOS.Application.Common;
+using InvoiceOS.Domain.Common;
+using InvoiceOS.Infrastructure.Database;
+using InvoiceOS.Infrastructure.Features.Automate;
+using InvoiceOS.Infrastructure.Features.Bank;
+using InvoiceOS.Infrastructure.Features.Billing;
+using InvoiceOS.Infrastructure.Features.Connect;
+using InvoiceOS.Infrastructure.Features.Guard;
+using InvoiceOS.Infrastructure.Features.Platform;
+using InvoiceOS.Infrastructure.Gateways;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace InvoiceOS.Infrastructure.Jobs;
+
+public sealed record ImportPayload(Guid ImportId);
+
+/// <summary>Outcome of one job execution: complete with a small result, or defer (re-queue later without consuming an attempt).</summary>
+public sealed record JobOutcome(object? Result, TimeSpan? DeferFor = null, string? DeferReason = null)
+{
+    public static JobOutcome Done(object? result = null) => new(result);
+    public static JobOutcome Defer(TimeSpan delay, string reason) => new(null, delay, reason);
+}
+
+/// <summary>
+/// Claims and executes jobs. Every tenant transaction a handler opens asserts the fencing token (row lock until commit), so a worker
+/// whose lease expired cannot persist results. Heartbeats extend the lease while a handler runs; losing the lease cancels the handler.
+/// Logs carry job id/kind/codes only, never payloads.
+/// </summary>
+public sealed class JobRunner(
+    JobClient jobs, Db worker, ILogger<JobRunner> log, TimeProvider time,
+    DocumentImportProcessor documentImports, BankImportProcessor bankImports, OrderImportProcessor orderImports, PostingService postings,
+    ReconRunProcessor recon, RecurringService recurring, KsefSyncProcessor sync, SubmissionProcessor submissions, DataExportService exports,
+    AiSuggestionService ai)
+{
+    public static readonly IReadOnlyList<string> Kinds =
+    [
+        "import.xml", "import.erp", "import.bank", "import.orders", "import.posting_confirmation", "recon.run", "rules.apply", "billing.recurring",
+        ConnectionService.SyncJobKind, InvoiceService.SubmitJobKind, SubmissionProcessor.ReconcileJobKind, DataExportService.JobKind, AiSuggestionService.JobKind,
+    ];
+
+    public async Task<int> RunOnceAsync(string workerId, int max, CancellationToken ct, IReadOnlyCollection<string>? kinds = null)
+    {
+        var claimed = await jobs.ClaimAsync(workerId, kinds ?? Kinds, Math.Clamp(max, 1, 100), ct);
+        if (claimed.Count == 0) return 0;
+        await Parallel.ForEachAsync(claimed, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(max, 1, 16), CancellationToken = ct },
+            async (job, c) => await ExecuteAsync(job, c));
+        return claimed.Count;
+    }
+
+    public async Task ExecuteAsync(ClaimedJob job, CancellationToken ct)
+    {
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var heartbeatStop = new CancellationTokenSource();
+        var heartbeat = HeartbeatAsync(job, run, heartbeatStop.Token);
+        var started = time.GetTimestamp();
+        try
+        {
+            var outcome = await DispatchAsync(job, run.Token);
+            if (outcome.DeferFor is { } delay)
+            {
+                var st = await DeferAsync(job, outcome.DeferReason ?? "DEFERRED", delay, ct);
+                log.LogInformation("Job {Id} {Kind} deferred {Seconds}s ({Status})", job.Id, job.Kind, (int)delay.TotalSeconds, st);
+            }
+            else
+            {
+                var ok = await jobs.CompleteAsync(job, outcome.Result, ct);
+                log.LogInformation("Job {Id} {Kind} completed in {Ms} ms (fenced={Ok})", job.Id, job.Kind, (int)time.GetElapsedTime(started).TotalMilliseconds, ok);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            var (code, permanent, retryAfter) = Classify(ex, job);
+            var status = await jobs.FailAsync(job, code, retryAfter, permanent, CancellationToken.None);
+            log.LogWarning("Job {Id} {Kind} failed code={Code} permanent={Permanent} → {Status}", job.Id, job.Kind, code, permanent, status);
+            if (status is "FAILED" or "DEAD") await OnTerminalFailureAsync(job, code);
+        }
+        finally
+        {
+            await heartbeatStop.CancelAsync();
+            try { await heartbeat; } catch (OperationCanceledException) { }
+        }
+    }
+
+    private async Task HeartbeatAsync(ClaimedJob job, CancellationTokenSource run, CancellationToken stop)
+    {
+        var lease = job.LeaseExpiresAt - time.GetUtcNow();
+        var every = TimeSpan.FromSeconds(Math.Clamp(lease.TotalSeconds / 3, 5, 120));
+        var extend = TimeSpan.FromSeconds(Math.Clamp(lease.TotalSeconds, 30, 3600));
+        while (!stop.IsCancellationRequested)
+        {
+            await Task.Delay(every, time, stop);
+            bool alive;
+            try { alive = await jobs.HeartbeatAsync(job, extend, stop); }
+            catch (NpgsqlException) { continue; } // transient; the fence check at commit is authoritative
+            if (!alive)
+            {
+                log.LogWarning("Job {Id} {Kind} lost its lease; cancelling", job.Id, job.Kind);
+                await run.CancelAsync();
+                return;
+            }
+        }
+    }
+
+    private async Task<string> DeferAsync(ClaimedJob job, string reason, TimeSpan delay, CancellationToken ct)
+    {
+        await using var conn = await worker.DataSource.OpenConnectionAsync(ct);
+        return await conn.ExecuteScalarAsync<string>(new CommandDefinition("SELECT app.job_defer(@Id, @FencingToken, @reason, @secs)",
+            new { job.Id, job.FencingToken, reason, secs = (int)Math.Ceiling(delay.TotalSeconds) }, cancellationToken: ct)) ?? "STALE";
+    }
+
+    public static AccessContext ContextFor(ClaimedJob job) => AccessContext.System(job.TenantId, job.CompanyId, ActorKind.Worker) with { UserId = job.RequestedBy };
+
+    private Task<T> InTenant<T>(ClaimedJob job, Func<DbSession, Task<T>> work, CancellationToken ct) =>
+        worker.RunAsync(ContextFor(job), async s =>
+        {
+            await s.AssertFenceAsync(job);
+            return await work(s);
+        }, ct);
+
+    private async Task<JobOutcome> DispatchAsync(ClaimedJob job, CancellationToken ct)
+    {
+        if (job.CompanyId is null) throw new AppException(AppErrorKind.Validation, "JOB_WITHOUT_COMPANY", "Job has no company scope.");
+        switch (job.Kind)
+        {
+            case "import.xml":
+                await InTenant(job, async s => { await documentImports.ProcessXmlAsync(s, job, job.PayloadAs<ImportPayload>().ImportId); return 0; }, ct);
+                return JobOutcome.Done();
+            case "import.erp":
+                await InTenant(job, async s => { await documentImports.ProcessErpAsync(s, job, job.PayloadAs<ImportPayload>().ImportId); return 0; }, ct);
+                return JobOutcome.Done();
+            case "import.bank":
+                await InTenant(job, async s => { await bankImports.ProcessAsync(s, job, job.PayloadAs<ImportPayload>().ImportId); return 0; }, ct);
+                return JobOutcome.Done();
+            case "import.orders":
+                await InTenant(job, async s => { await orderImports.ProcessAsync(s, job, job.PayloadAs<ImportPayload>().ImportId); return 0; }, ct);
+                return JobOutcome.Done();
+            case "import.posting_confirmation":
+                await InTenant(job, async s => { await postings.ProcessConfirmationAsync(s, job, job.PayloadAs<ImportPayload>().ImportId); return 0; }, ct);
+                return JobOutcome.Done();
+            case "recon.run":
+                return JobOutcome.Done(new { runId = await InTenant(job, s => recon.RunAsync(s, job), ct) });
+            case "rules.apply":
+                return JobOutcome.Done(new { proposals = await InTenant(job, s => PostingService.ApplyAsync(s, job), ct) });
+            case "billing.recurring":
+                return JobOutcome.Done(new { drafts = await InTenant(job, s => recurring.GenerateDueAsync(s, job), ct) });
+            case DataExportService.JobKind:
+                await InTenant(job, async s => { await exports.ProcessAsync(s, job); return 0; }, ct);
+                return JobOutcome.Done();
+            case AiSuggestionService.JobKind:
+                return JobOutcome.Done(new { suggestions = await InTenant(job, s => ai.ProcessAsync(s, job, ct), ct) });
+            case ConnectionService.SyncJobKind:
+            {
+                var r = await sync.RunAsync(ContextFor(job), job, ct);
+                if (r.RetryAfter is { } wait) return JobOutcome.Defer(wait, r.Result);
+                if (r.Continue)
+                {
+                    var p = job.PayloadAs<SyncPayload>();
+                    await InTenant(job, s => s.EnqueueAsync(new JobRequest(ConnectionService.SyncJobKind, $"cont:{job.Id:N}", job.CompanyId, p, Priority: 30, MaxAttempts: 10,
+                        RequestedBy: job.RequestedBy, ConnectionId: job.ConnectionId, ConnectionEpoch: job.ConnectionEpoch)), ct);
+                }
+                return JobOutcome.Done(new { result = r.Result, documents = r.Documents, continued = r.Continue });
+            }
+            case InvoiceService.SubmitJobKind:
+                return JobOutcome.Done(new { result = (await submissions.SubmitAsync(ContextFor(job), job, ct)).Result });
+            case SubmissionProcessor.ReconcileJobKind:
+                return JobOutcome.Done(new { result = (await submissions.ReconcileAsync(ContextFor(job), job, ct)).Result });
+            default:
+                throw new AppException(AppErrorKind.Validation, "JOB_KIND_UNKNOWN", "Unknown job kind.");
+        }
+    }
+
+    internal (string Code, bool Permanent, TimeSpan RetryAfter) Classify(Exception ex, ClaimedJob job)
+    {
+        var backoff = TimeSpan.FromSeconds(Math.Min(3600, 15 * Math.Pow(2, Math.Clamp(job.Attempts - 1, 0, 10))) + Random.Shared.Next(0, 10));
+        return ex switch
+        {
+            AppException a when a.Kind == AppErrorKind.Unavailable => (a.Code, false, backoff),
+            AppException a => (a.Code, true, TimeSpan.Zero),
+            DomainException d => (d.Code, true, TimeSpan.Zero),
+            GatewayException g => (g.Code, !g.Retryable, g.RetryAfterSeconds is { } s ? TimeSpan.FromSeconds(Math.Clamp(s, 1, 3600)) : backoff),
+            PostgresException p when p.SqlState == "40001" && p.MessageText is "JOB_FENCE_LOST" or "JOB_FENCE_MISMATCH" or "JOB_CANCELLED" => (p.MessageText, true, TimeSpan.Zero),
+            PostgresException p when p.SqlState == "42501" && p.MessageText is "KILL_SWITCH_ACTIVE" or "CONNECTION_REVOKED" or "REQUESTER_REVOKED" => (p.MessageText, true, TimeSpan.Zero),
+            PostgresException p when p.SqlState is "40001" or "40P01" or "55P03" => ("DB_CONFLICT", false, backoff),
+            PostgresException p when p.SqlState == "P0001" => (p.MessageText.Length <= 60 ? p.MessageText : "DB_RULE", true, TimeSpan.Zero),
+            NpgsqlException => ("DB_UNAVAILABLE", false, backoff),
+            OperationCanceledException => ("LEASE_LOST_OR_CANCELLED", false, backoff),
+            _ => ("UNEXPECTED_" + ex.GetType().Name.ToUpperInvariant()[..Math.Min(40, ex.GetType().Name.Length)], false, backoff),
+        };
+    }
+
+    /// <summary>Makes terminal failures visible on the owning business object; never touches objects whose external outcome may be unknown.</summary>
+    private async Task OnTerminalFailureAsync(ClaimedJob job, string code)
+    {
+        if (job.CompanyId is null) return;
+        try
+        {
+            await worker.RunAsync(ContextFor(job), async s =>
+            {
+                switch (job.Kind)
+                {
+                    case "import.xml" or "import.erp" or "import.bank" or "import.orders" or "import.posting_confirmation":
+                        await DocumentImportProcessor.FailAsync(s, job.CompanyId.Value, job.PayloadAs<ImportPayload>().ImportId, code);
+                        break;
+                    case DataExportService.JobKind:
+                        await DataExportService.FailAsync(s, job.CompanyId.Value, job.PayloadAs<DataExportPayload>().ExportId, code);
+                        break;
+                    case InvoiceService.SubmitJobKind:
+                        // Only before any attempt was recorded (status still Queued): nothing can have been sent.
+                        await s.ExecuteAsync("UPDATE app.invoices SET status = 'Failed', updated_at = now(), row_version = row_version + 1 WHERE company_id = @c AND id = @id AND status = 'Queued'",
+                            new { c = job.CompanyId, id = job.PayloadAs<SubmitPayload>().InvoiceId });
+                        break;
+                }
+            }, CancellationToken.None);
+        }
+        catch (Exception e) when (e is NpgsqlException or AppException or InvalidOperationException)
+        {
+            log.LogWarning("Job {Id} terminal-failure bookkeeping failed: {Type}", job.Id, e.GetType().Name);
+        }
+    }
+}
+
+/// <summary>Periodic producers (cross-tenant, through SECURITY DEFINER functions owned by the migration role).</summary>
+public sealed class JobScheduler(Db worker, TimeProvider time, ILogger<JobScheduler> log)
+{
+    private DateTimeOffset _lastRecurring = DateTimeOffset.MinValue;
+
+    public async Task TickAsync(CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        await using var conn = await worker.DataSource.OpenConnectionAsync(ct);
+        var sync = await conn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT app.enqueue_periodic_ksef_sync(@b)",
+            new { b = (now.ToUnixTimeSeconds() / 1800).ToString(System.Globalization.CultureInfo.InvariantCulture) }, cancellationToken: ct));
+        var recurringJobs = 0;
+        if (now - _lastRecurring > TimeSpan.FromHours(1))
+        {
+            recurringJobs = await conn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT app.enqueue_due_recurring(@d)",
+                new { d = DateOnly.FromDateTime(now.UtcDateTime) }, cancellationToken: ct));
+            _lastRecurring = now;
+        }
+        var expired = await conn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT app.expire_data_exports()", cancellationToken: ct));
+        if (sync + recurringJobs + expired > 0) log.LogInformation("Scheduler enqueued sync={Sync} recurring={Recurring}; expired exports={Expired}", sync, recurringJobs, expired);
+    }
+}
