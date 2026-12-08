@@ -84,7 +84,7 @@ public sealed class ConnectionService(GatewayCredentialRouter gateways, TimeProv
                     """, new { companyId, id, st, start });
         }
         await s.AuditAsync("connection.created", "connection", id.ToString(), companyId, new { kind = r.Kind, env = r.Environment });
-        await OfficeService.MarkStepAsync(s, "connect_source");
+        await OfficeService.MarkStepAsync(s, "connection");
         return id;
     }
 

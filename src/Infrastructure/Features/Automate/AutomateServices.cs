@@ -361,6 +361,7 @@ public sealed class RuleSetService(ApprovalService approvals)
         await s.ExecuteAsync("UPDATE app.rule_sets SET status = 'APPROVED', approved_by = app.user_id(), approved_at = now() WHERE company_id = @companyId AND id = @id AND status = 'PENDING_APPROVAL'",
             new { companyId, id });
         await ActivateAsync(s, companyId, id, mode!);
+        await Organization.OfficeService.MarkStepAsync(s, "rules");
     }
 
     internal static async Task ApplyRollbackAsync(DbSession s, Guid companyId, Guid targetId) => await ActivateAsync(s, companyId, targetId, "ACTIVE");

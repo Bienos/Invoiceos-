@@ -148,9 +148,18 @@ public sealed class ImportService(ObjectStorage storage, SubscriptionService sub
 {
     public const long MaxUploadBytes = 200L * 1024 * 1024;
 
-    public async Task<Guid> CreateAsync(DbSession s, Guid companyId, string kind, Stream file, string contentType, Stream? manifest, Permission permission)
+    public static Permission RequiredPermission(string kind) => kind switch
     {
-        s.Context.RequireWritable(companyId, permission);
+        "MANUAL_XML" or "ERP_NEUTRAL" => Permission.DocumentsImport,
+        "BANK_CAMT053" or "BANK_CSV" => Permission.BankImport,
+        "ORDERS_CSV" => Permission.InvoicesEdit,
+        "POSTING_CONFIRMATION" => Permission.PostingsApprove,
+        _ => throw AppException.Invalid("IMPORT_KIND_UNSUPPORTED", "Nieobsługiwany rodzaj importu."),
+    };
+
+    public async Task<Guid> CreateAsync(DbSession s, Guid companyId, string kind, Stream file, string contentType, Stream? manifest)
+    {
+        s.Context.RequireWritable(companyId, RequiredPermission(kind));
         await subscriptions.RequireAsync(s, Domain.Commercial.Capability.Write);
         var objectKind = kind switch
         {

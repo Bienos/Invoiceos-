@@ -150,7 +150,7 @@ public sealed class ReconRunProcessor(TimeProvider time)
 
         await MergeFindingsAsync(s, companyId, runId, p.PeriodFrom, p.PeriodTo, result.Findings, ksef, erp);
         await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), reconRuns: 1);
-        await OfficeService.MarkStepAsync(s, "first_reconciliation");
+        await OfficeService.MarkStepAsync(s, "first_recon");
         await s.AuditAsync("recon.completed", "recon_run", runId.ToString(), companyId, new { findings = result.Findings.Count, hash = result.ResultHash });
         return runId;
     }

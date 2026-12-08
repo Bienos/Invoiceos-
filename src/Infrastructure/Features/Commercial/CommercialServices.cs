@@ -195,8 +195,11 @@ public sealed class WebhookService(Db db)
         };
         if (status is null || PlanCatalog.All.All(p => p.Code != ev.PlanCode)) return await Finish(ev, "IGNORED", ct);
         var ctx = AccessContext.System(ev.TenantId.Value, null, ActorKind.Webhook);
-        var applied = await db.RunAsync(ctx, async s =>
+        var result = await db.RunAsync(ctx, async s =>
         {
+            // Synthetic DEMO events may only ever touch DEMO offices.
+            if (provider.Mode == AdapterMode.Demo && await s.ExecuteScalarAsync<bool?>("SELECT is_demo FROM app.offices WHERE id = app.tenant_id()") != true)
+                return "REJECTED";
             var n = await s.ExecuteAsync("""
                 UPDATE app.subscriptions SET status = @status, plan_code = @PlanCode, current_period_end = @PeriodEnd, provider = @Provider,
                   provider_customer_ref = coalesce(@CustomerRef, provider_customer_ref), provider_subscription_ref = coalesce(@SubscriptionRef, provider_subscription_ref),
@@ -209,16 +212,16 @@ public sealed class WebhookService(Db db)
                 if (status == "Active") await SubscriptionService.TelemetryAsync(s, "subscription_activated");
                 await s.ExecuteAsync("INSERT INTO app.onboarding_steps (tenant_id, step) VALUES (app.tenant_id(), 'plan') ON CONFLICT DO NOTHING");
             }
-            return n > 0;
+            return n > 0 ? "APPLIED" : "STALE";
         }, ct);
-        return await Finish(ev, applied ? "APPLIED" : "STALE", ct);
+        return await Finish(ev, result, ct, result == "REJECTED" ? "DEMO_EVENT_FOR_NON_DEMO_OFFICE" : null);
     }
 
-    private async Task<Outcome> Finish(PaymentEvent ev, string outcome, CancellationToken ct)
+    private async Task<Outcome> Finish(PaymentEvent ev, string outcome, CancellationToken ct, string? reason = null)
     {
         await db.RunSystemAsync(async (c, tx) => await c.ExecuteAsync(new CommandDefinition(
             "UPDATE app.payment_webhook_events SET processed_at = now(), outcome = @outcome WHERE provider = @Provider AND event_id = @EventId",
             new { outcome, ev.Provider, ev.EventId }, tx, cancellationToken: ct)), ct);
-        return new Outcome(outcome, null);
+        return new Outcome(outcome, reason);
     }
 }

@@ -1,0 +1,112 @@
+using InvoiceOS.Application.Common;
+using InvoiceOS.Infrastructure.Database;
+using InvoiceOS.Infrastructure.Features.Automate;
+using InvoiceOS.Infrastructure.Features.Bank;
+using InvoiceOS.Infrastructure.Features.Billing;
+using InvoiceOS.Infrastructure.Features.Commercial;
+using InvoiceOS.Infrastructure.Features.Connect;
+using InvoiceOS.Infrastructure.Features.Guard;
+using InvoiceOS.Infrastructure.Features.Organization;
+using InvoiceOS.Infrastructure.Features.Platform;
+using InvoiceOS.Infrastructure.Gateways;
+using InvoiceOS.Infrastructure.Storage;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace InvoiceOS.Infrastructure;
+
+/// <summary>Process-level settings shared by API and Worker. Secrets come from the environment / secret manager, never from the repository.</summary>
+public sealed class PlatformOptions
+{
+    /// <summary>Local blob root (encrypted objects). In AWS the S3 adapter replaces it.</summary>
+    public string StorageRoot { get; set; } = Path.Combine(Path.GetTempPath(), "invoiceos-blobs");
+    /// <summary>Base64 256-bit master key for the local key provider. Development/test only; production requires a KMS-backed provider.</summary>
+    public string? LocalMasterKey { get; set; }
+    public string LocalMasterKeyRef { get; set; } = "local:v1";
+    /// <summary>Signing secret of the DEMO payment provider (synthetic webhooks). Unset → payments unavailable.</summary>
+    public string? DemoPaymentSecret { get; set; }
+}
+
+public static class DependencyInjection
+{
+    /// <summary>Registers infrastructure for one deployed process. Each process receives exactly one database role.</summary>
+    public static IServiceCollection AddInvoiceOsInfrastructure(this IServiceCollection services, IConfiguration cfg, DbRole role)
+    {
+        var dbOpts = cfg.GetSection("Database").Get<DbOptions>() ?? new DbOptions();
+        var platform = cfg.GetSection("Platform").Get<PlatformOptions>() ?? new PlatformOptions();
+        var gateways = cfg.GetSection("Gateways").Get<GatewayOptions>() ?? new GatewayOptions();
+        var cs = role switch
+        {
+            DbRole.App => dbOpts.App,
+            DbRole.Worker => dbOpts.Worker,
+            _ => throw new InvalidOperationException("Unsupported role for this registration."),
+        };
+        if (string.IsNullOrWhiteSpace(cs)) throw new InvalidOperationException($"Database:{role} connection string is not configured.");
+
+        services.AddSingleton(platform);
+        services.AddSingleton(gateways);
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(_ => new Db(cs, role));
+        services.AddSingleton<IMasterKeyProvider>(_ =>
+        {
+            if (string.IsNullOrWhiteSpace(platform.LocalMasterKey))
+                throw new InvalidOperationException("Platform:LocalMasterKey is not configured and no KMS provider is available in this build.");
+            return LocalMasterKeyProvider.FromBase64(platform.LocalMasterKey, platform.LocalMasterKeyRef);
+        });
+        services.AddSingleton<TenantKeyRing>();
+        services.AddSingleton<IBlobStore>(_ => new FileSystemBlobStore(platform.StorageRoot));
+        services.AddSingleton<ObjectStorage>();
+
+        // Gateways (HTTP, HMAC-signed). Unconfigured gateways fail closed with GATEWAY_NOT_CONFIGURED.
+        services.AddHttpClient("gateway-read", c => c.Timeout = TimeSpan.FromSeconds(Math.Clamp(gateways.TimeoutSeconds, 5, 300)));
+        services.AddHttpClient("gateway-write", c => c.Timeout = TimeSpan.FromSeconds(Math.Clamp(gateways.TimeoutSeconds, 5, 300)));
+        services.AddSingleton(sp => new HttpKsefReadGateway(new GatewayHttp(sp.GetRequiredService<IHttpClientFactory>().CreateClient("gateway-read"),
+            gateways.ReadBaseUrl, gateways.ReadSecret, sp.GetRequiredService<TimeProvider>())));
+        services.AddSingleton(sp => new HttpKsefWriteGateway(new GatewayHttp(sp.GetRequiredService<IHttpClientFactory>().CreateClient("gateway-write"),
+            gateways.WriteBaseUrl, gateways.WriteSecret, sp.GetRequiredService<TimeProvider>())));
+        services.AddSingleton<IKsefReadGatewayClient>(sp => sp.GetRequiredService<HttpKsefReadGateway>());
+        services.AddSingleton<IKsefWriteGatewayClient>(sp => sp.GetRequiredService<HttpKsefWriteGateway>());
+        services.AddSingleton<GatewayCredentialRouter>();
+
+        // Payment provider: DEMO only when a synthetic signing secret is configured; no live provider in this build.
+        if (!string.IsNullOrWhiteSpace(platform.DemoPaymentSecret)) services.AddSingleton<IPaymentProvider>(_ => new DemoPaymentProvider(platform.DemoPaymentSecret));
+
+        // AI models: DEMO keyword model (DEMO companies only) and the private model port (unconfigured → fails closed).
+        services.AddSingleton<IClassificationModel, DemoClassificationModel>();
+        services.AddSingleton<IClassificationModel, UnconfiguredPrivateModel>();
+
+        // Feature services (stateless; data access is per call through DbSession).
+        services.AddSingleton<SubscriptionService>();
+        services.AddSingleton<IdentityService>();
+        services.AddSingleton<OfficeService>();
+        services.AddSingleton<CompanyService>();
+        services.AddSingleton<WebhookService>();
+        services.AddSingleton<DocumentService>();
+        services.AddSingleton<ImportService>();
+        services.AddSingleton<DocumentImportProcessor>();
+        services.AddSingleton<ConnectionService>();
+        services.AddSingleton<KsefSyncProcessor>();
+        services.AddSingleton<ReconService>();
+        services.AddSingleton<ReconRunProcessor>();
+        services.AddSingleton<FindingService>();
+        services.AddSingleton<MonthEndService>();
+        services.AddSingleton<BankService>();
+        services.AddSingleton<BankImportProcessor>();
+        services.AddSingleton<ApprovalService>();
+        services.AddSingleton<ApprovalWorkflow>();
+        services.AddSingleton<ChartService>();
+        services.AddSingleton<RuleSetService>();
+        services.AddSingleton<PostingService>();
+        services.AddSingleton<BillingMasterDataService>();
+        services.AddSingleton<InvoiceService>();
+        services.AddSingleton<RecurringService>();
+        services.AddSingleton<OrderImportProcessor>();
+        services.AddSingleton<SubmissionProcessor>();
+        services.AddSingleton<AuditService>();
+        services.AddSingleton<DataExportService>();
+        services.AddSingleton<AiSuggestionService>();
+        services.AddSingleton<TodayService>();
+        services.AddSingleton<Jobs.JobClient>();
+        return services;
+    }
+}

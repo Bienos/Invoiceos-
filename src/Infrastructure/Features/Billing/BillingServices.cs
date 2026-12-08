@@ -159,6 +159,7 @@ public sealed class BillingMasterDataService
             throw AppException.Conflict("SERIES_NAME_TAKEN", "Seria o tej nazwie już istnieje.");
         }
         await s.AuditAsync("series.created", "number_series", id.ToString(), companyId);
+        await Organization.OfficeService.MarkStepAsync(s, "billing_series");
         return id;
     }
 

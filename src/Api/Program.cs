@@ -1,0 +1,104 @@
+using System.Text.Json.Serialization;
+using InvoiceOS.Api.Endpoints;
+using InvoiceOS.Api.Http;
+using InvoiceOS.Api.Security;
+using InvoiceOS.Application.Common;
+using InvoiceOS.Infrastructure;
+using InvoiceOS.Infrastructure.Database;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpOverrides;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(k =>
+{
+    k.AddServerHeader = false;
+    k.Limits.MaxRequestBodySize = 2 * 1024 * 1024; // default for JSON; upload endpoints raise it explicitly
+});
+builder.Services.Configure<FormOptions>(f =>
+{
+    f.MultipartBodyLengthLimit = 210L * 1024 * 1024;
+    f.ValueCountLimit = 64;
+});
+
+builder.Services.AddInvoiceOsInfrastructure(builder.Configuration, DbRole.App);
+var auth = builder.AddInvoiceOsAuth();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<RequestScope>();
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<ErrorHandler>();
+builder.Services.ConfigureHttpJsonOptions(j =>
+{
+    j.SerializerOptions.NumberHandling = JsonNumberHandling.Strict;
+    j.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.Never;
+    j.SerializerOptions.MaxDepth = 32;
+});
+builder.Services.AddOpenApi("v1", o => o.AddDocumentTransformer((doc, _, _) =>
+{
+    doc.Info.Title = "InvoiceOS API";
+    doc.Info.Version = "drop-one";
+    doc.Info.Description = "Same-origin BFF API. Cookie session + X-XSRF-TOKEN header for state-changing requests.";
+    return Task.CompletedTask;
+}));
+builder.Services.Configure<ForwardedHeadersOptions>(f =>
+{
+    f.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    // Trusted proxies are configured per environment (ALB subnets in AWS); none are trusted by default.
+    f.KnownIPNetworks.Clear();
+    f.KnownProxies.Clear();
+    foreach (var cidr in builder.Configuration.GetSection("Http:TrustedProxyNetworks").Get<string[]>() ?? [])
+        f.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(cidr));
+});
+
+var app = builder.Build();
+
+// Production refuses development-grade key material (envelope keys must be wrapped by a KMS-backed provider).
+if (app.Environment.IsProduction() && !app.Services.GetRequiredService<IMasterKeyProvider>().IsProductionGrade)
+    throw new InvalidOperationException("Production requires a production-grade master key provider (KMS).");
+
+app.UseForwardedHeaders();
+app.UseExceptionHandler();
+if (!app.Environment.IsDevelopment() && auth.SecureCookies) app.UseHsts();
+app.UseDefaultFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = f =>
+    {
+        f.Context.Response.Headers.XContentTypeOptions = "nosniff";
+        if (f.File.Name.Equals("index.html", StringComparison.Ordinal)) f.Context.Response.Headers.CacheControl = "no-cache";
+    },
+});
+app.UseAuthentication();
+app.UseInvoiceOsRequestProtection(auth);
+app.UseRateLimiter();
+app.UseAuthorization();
+
+app.MapGet("/health/live", () => Results.Ok(new { status = "live" })).AllowAnonymous().ExcludeFromDescription();
+app.MapGet("/health/ready", async (Db db, CancellationToken ct) =>
+{
+    try
+    {
+        await db.RunSystemAsync(async (c, tx) => await Dapper.SqlMapper.ExecuteScalarAsync<int>(c, new Dapper.CommandDefinition("SELECT 1", null, tx, cancellationToken: ct)), ct);
+        return Results.Ok(new { status = "ready" });
+    }
+    catch (Npgsql.NpgsqlException)
+    {
+        return Results.Json(new { status = "database_unavailable" }, statusCode: 503);
+    }
+}).AllowAnonymous().ExcludeFromDescription();
+
+if (!app.Environment.IsProduction() || app.Configuration.GetValue<bool>("Http:ExposeOpenApi"))
+    app.MapOpenApi("/api/openapi/{documentName}.json").AllowAnonymous();
+
+app.MapAuthEndpoints(auth);
+app.MapOfficeEndpoints();
+app.MapConnectEndpoints();
+app.MapGuardEndpoints();
+app.MapAutomateEndpoints();
+app.MapBillingEndpoints();
+app.MapPlatformEndpoints();
+app.Map("/api/{**rest}", () => Results.Problem(statusCode: 404, title: "Nie znaleziono.")).ExcludeFromDescription();
+app.MapFallbackToFile("index.html").AllowAnonymous();
+
+app.Run();
+
+public partial class Program;

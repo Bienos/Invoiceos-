@@ -225,7 +225,9 @@ public sealed class OfficeService(Db db, TenantKeyRing keys, TimeProvider time)
 public sealed record CompanyDto(Guid Id, string Name, string Nip, bool IsDemo, bool KillSwitch, DateTimeOffset CreatedAt, bool Granted, long Permissions,
     int OpenFindings, DateTimeOffset? LastKsefSync, string KsefCoverage);
 public sealed record CompanySettingsDto(decimal ReconAmountTolerance, bool ReconRequirePosted, bool AutomationEnabled, decimal AutomationMaxGross,
-    string KsefWriteEnvironment, bool ProductionSendsEnabled, string DefaultCurrency, bool AiEnabled, string AiMode, int Version);
+    string KsefWriteEnvironment, bool ProductionSendsEnabled, string DefaultCurrency, bool AiEnabled, string AiMode, int Version,
+    string? SellerAddressLine1, string? SellerAddressLine2, string? SellerBankAccount);
+public sealed record SellerProfileUpdate(string AddressLine1, string? AddressLine2, string? BankAccount, int Version);
 
 public sealed class CompanyService(SubscriptionService subscriptions)
 {
@@ -285,7 +287,8 @@ public sealed class CompanyService(SubscriptionService subscriptions)
         s.Context.Require(companyId, Permission.DocumentsRead);
         return await s.QuerySingleOrDefaultAsync<CompanySettingsDto>("""
             SELECT recon_amount_tolerance, recon_require_posted, automation_enabled, automation_max_gross, ksef_write_environment, production_sends_enabled,
-                   default_currency, ai_enabled, ai_mode, version FROM app.company_settings WHERE company_id = @companyId
+                   default_currency, ai_enabled, ai_mode, version, seller_address_line1, seller_address_line2, seller_bank_account
+            FROM app.company_settings WHERE company_id = @companyId
             """, new { companyId }) ?? throw AppException.NotFound("Firma");
     }
 
@@ -313,6 +316,24 @@ public sealed class CompanyService(SubscriptionService subscriptions)
         await s.AuditAsync("company.settings_updated", "company", companyId.ToString(), companyId, new { u.KsefWriteEnvironment, aiMode, u.ReconRequirePosted });
     }
 
+    /// <summary>Seller master data used on issued FA(3) invoices (address lines, optional bank account for payment terms).</summary>
+    public async Task UpdateSellerAsync(DbSession s, Guid companyId, SellerProfileUpdate u)
+    {
+        s.Context.RequireWritable(companyId, Permission.CompanySettings);
+        var l1 = (u.AddressLine1 ?? "").Trim();
+        var l2 = string.IsNullOrWhiteSpace(u.AddressLine2) ? null : u.AddressLine2.Trim();
+        if (l1.Length is < 3 or > 512 || l2 is { Length: > 512 }) throw AppException.Invalid("SELLER_ADDRESS_INVALID", "Adres sprzedawcy: linia 1 wymagana (3–512 znaków).");
+        var acct = string.IsNullOrWhiteSpace(u.BankAccount) ? null : new string(u.BankAccount.Where(ch => !char.IsWhiteSpace(ch)).ToArray()).ToUpperInvariant();
+        if (acct is not null && !BankAccountFormat.IsValid(acct)) throw AppException.Invalid("BANK_ACCOUNT_INVALID", "Nieprawidłowy numer rachunku (NRB lub IBAN, suma kontrolna).");
+        var n = await s.ExecuteAsync("""
+            UPDATE app.company_settings SET seller_address_line1 = @l1, seller_address_line2 = @l2, seller_bank_account = @acct,
+              updated_at = now(), updated_by = @user, version = version + 1
+            WHERE company_id = @companyId AND version = @Version
+            """, new { l1, l2, acct, user = s.Context.UserId, companyId, u.Version });
+        if (n == 0) throw AppException.Conflict("STALE_VERSION", "Ustawienia zmieniły się w międzyczasie — odśwież i spróbuj ponownie.");
+        await s.AuditAsync("company.seller_profile_updated", "company", companyId.ToString(), companyId, new { bankAccountSet = acct is not null });
+    }
+
     public async Task SetKillSwitchAsync(DbSession s, Guid companyId, bool on, string? reason)
     {
         // Security admins and owners act office-wide; company managers on their company.
@@ -331,5 +352,27 @@ public sealed class CompanyService(SubscriptionService subscriptions)
         if (n == 0) throw AppException.NotFound("Firma");
         await s.ExecuteScalarAsync<int>("SELECT app.cancel_company_jobs(@companyId, 'ARCHIVED')", new { companyId });
         await s.AuditAsync("company.archived", "company", companyId.ToString(), companyId);
+    }
+}
+
+/// <summary>IBAN (ISO 13616 mod-97) and Polish NRB (26 digits, the same mod-97 check with the PL country code).</summary>
+public static class BankAccountFormat
+{
+    public static bool IsValid(string account)
+    {
+        if (string.IsNullOrEmpty(account)) return false;
+        string iban;
+        if (account.Length == 26 && account.All(char.IsAsciiDigit)) iban = "PL" + account;
+        else if (account.Length is >= 15 and <= 34 && char.IsAsciiLetterUpper(account[0]) && char.IsAsciiLetterUpper(account[1]) && account.All(char.IsAsciiLetterOrDigit)) iban = account;
+        else return false;
+        var rearranged = iban[4..] + iban[..4];
+        var rem = 0;
+        foreach (var ch in rearranged)
+        {
+            if (char.IsAsciiDigit(ch)) rem = (rem * 10 + (ch - '0')) % 97;
+            else if (char.IsAsciiLetterUpper(ch)) { var v = ch - 'A' + 10; rem = (rem * 100 + v) % 97; }
+            else return false;
+        }
+        return rem == 1;
     }
 }
