@@ -1,5 +1,10 @@
 using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Dapper;
 using InvoiceOS.Api.Security;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Npgsql;
 using InvoiceOS.IntegrationTests.Support;
 using Xunit;
 
@@ -103,5 +108,89 @@ public sealed class ApiHostingTests(PostgresFixture pg)
         // Revoking an open invitation frees its seat.
         await owner.PostAsync($"/api/o/{o}/invitations/{ids[0]}", method: HttpMethod.Delete);
         await owner.PostAsync($"/api/o/{o}/invitations", new { email = "one-too-many@example.test", role = "ReadOnly", grants = Array.Empty<object>() });
+    }
+
+    private static HttpClient RawClient(ApiHost host) =>
+        host.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false, AllowAutoRedirect = false, BaseAddress = new Uri("http://localhost") });
+
+    private static void Remember(Dictionary<string, string> jar, HttpResponseMessage res)
+    {
+        if (!res.Headers.TryGetValues("Set-Cookie", out var values)) return;
+        foreach (var v in values)
+        {
+            var pair = v.Split(';', 2)[0].Split('=', 2);
+            jar[pair[0]] = pair[1];
+        }
+    }
+
+    private static string CookieHeader(Dictionary<string, string> jar) => string.Join("; ", jar.Select(kv => kv.Key + "=" + kv.Value));
+
+    private static async Task<string> CsrfAsync(HttpClient c, Dictionary<string, string> jar)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, "/api/auth/csrf");
+        if (jar.Count > 0) req.Headers.Add("Cookie", CookieHeader(jar));
+        using var res = await c.SendAsync(req);
+        Remember(jar, res);
+        return (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
+    }
+
+    [Fact]
+    public async Task Session_and_antiforgery_survive_across_api_instances_with_encrypted_key_ring()
+    {
+        // Two independent API processes (separate DI containers, no shared memory) over the same database.
+        using var hostA = new ApiHost(pg);
+        using var hostB = new ApiHost(pg);
+        using var a = RawClient(hostA);
+        using var b = RawClient(hostB);
+        var jar = new Dictionary<string, string>();
+
+        var token = await CsrfAsync(a, jar);
+        using (var login = new HttpRequestMessage(HttpMethod.Post, "/api/auth/dev-login") { Content = JsonContent.Create(new { email = "dp-shared@example.test", name = "DP" }) })
+        {
+            login.Headers.Add("Cookie", CookieHeader(jar));
+            login.Headers.Add("X-XSRF-TOKEN", token);
+            using var res = await a.SendAsync(login);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            Remember(jar, res);
+        }
+        token = await CsrfAsync(a, jar); // identity-bound antiforgery token issued by instance A
+
+        // Instance B reads the session cookie issued by A ...
+        using (var me = new HttpRequestMessage(HttpMethod.Get, "/api/me"))
+        {
+            me.Headers.Add("Cookie", CookieHeader(jar));
+            using var res = await b.SendAsync(me);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            Assert.Equal("dp-shared@example.test", (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("email").GetString());
+        }
+        // ... and accepts A's antiforgery token, while a forged token is still refused.
+        using (var forged = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout"))
+        {
+            forged.Headers.Add("Cookie", CookieHeader(jar));
+            forged.Headers.Add("X-XSRF-TOKEN", "forged");
+            using var res = await b.SendAsync(forged);
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        }
+        using (var logout = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout"))
+        {
+            logout.Headers.Add("Cookie", CookieHeader(jar));
+            logout.Headers.Add("X-XSRF-TOKEN", token);
+            using var res = await b.SendAsync(logout);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        }
+
+        // The key ring is stored wrapped by the master key: no plaintext key material in the database.
+        await using var conn = new NpgsqlConnection(pg.AdminDbConnectionString);
+        var rows = (await conn.QueryAsync<string>("SELECT xml FROM app.dataprotection_keys")).ToList();
+        Assert.NotEmpty(rows);
+        Assert.All(rows, x =>
+        {
+            Assert.Contains("<invoiceosEncryptedKey", x, StringComparison.Ordinal);
+            Assert.DoesNotContain("<value>", x, StringComparison.Ordinal);
+        });
+        // The application role can append but never rewrite or delete keys.
+        await using var app = new NpgsqlConnection(pg.AppConnectionString);
+        var ex = await Assert.ThrowsAsync<PostgresException>(() => app.ExecuteAsync("DELETE FROM app.dataprotection_keys"));
+        Assert.Equal("42501", ex.SqlState);
     }
 }

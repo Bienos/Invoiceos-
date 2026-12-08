@@ -21,6 +21,7 @@ builder.Services.Configure<FormOptions>(f =>
 });
 
 builder.Services.AddInvoiceOsInfrastructure(builder.Configuration, DbRole.App);
+builder.Services.AddInvoiceOsDataProtection(); // shared, master-key-encrypted key ring for cookies and antiforgery
 var auth = builder.AddInvoiceOsAuth();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<RequestScope>();

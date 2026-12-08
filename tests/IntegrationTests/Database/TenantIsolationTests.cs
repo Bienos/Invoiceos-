@@ -39,7 +39,7 @@ public class TenantIsolationTests(PostgresFixture db)
         var notForced = await db.AdminScalarAsync<string>("""
             SELECT coalesce(string_agg(c.relname, ','), '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = 'app' AND c.relkind = 'r' AND NOT c.relforcerowsecurity
-              AND c.relname NOT IN ('jobs','job_fairness','job_kind_limits','outage_declarations','payment_webhook_events','telemetry_daily')
+              AND c.relname NOT IN ('jobs','job_fairness','job_kind_limits','outage_declarations','payment_webhook_events','telemetry_daily','dataprotection_keys')
             """);
         Assert.Equal("", notForced);
         var noRls = await db.AdminScalarAsync<long>("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'app' AND c.relkind = 'r' AND NOT c.relrowsecurity");

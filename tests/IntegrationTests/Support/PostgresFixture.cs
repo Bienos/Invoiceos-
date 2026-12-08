@@ -35,6 +35,8 @@ public sealed class PostgresFixture : IAsyncLifetime
     public string AppConnectionString { get; private set; } = "";
     public string WorkerConnectionString { get; private set; } = "";
     public string AdminDbConnectionString { get; private set; } = "";
+    /// <summary>Master key shared by every API/worker host over this database, as one deployment shares one KMS key.</summary>
+    public string HostMasterKey { get; } = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
     public TenantKeyRing Keys { get; } = new(new LocalMasterKeyProvider(RandomNumberGenerator.GetBytes(32), "local:test"), TimeProvider.System);
     public string BlobRoot { get; } = Path.Combine(Path.GetTempPath(), "ios-blobs-" + Guid.NewGuid().ToString("N"));
     public IReadOnlyList<AppliedMigration> Migrations { get; private set; } = [];

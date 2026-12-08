@@ -35,7 +35,7 @@ public sealed class ApiHost : WebApplicationFactory<Program>
             ["Database:App"] = pg.AppConnectionString,
             ["Database:Worker"] = pg.WorkerConnectionString,
             ["Platform:StorageRoot"] = root,
-            ["Platform:LocalMasterKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+            ["Platform:LocalMasterKey"] = pg.HostMasterKey,
             ["Platform:LocalMasterKeyRef"] = "local:it",
             ["Platform:DemoPaymentSecret"] = "whsec_synthetic_local_test_only",
             ["Auth:Mode"] = "Dev",
