@@ -27,9 +27,9 @@ public sealed class GatewayHostOptions
     /// <summary>Key reference used for new seals.</summary>
     public string? ActiveCredentialKeyRef { get; set; }
 
-    /// <summary>Environments this deployment may serve. Default: the synthetic simulator and the official MF test environment.
-    /// PROD must be listed explicitly by the production deployment.</summary>
-    public string[] AllowedEnvironments { get; set; } = ["DEMO", "TEST"];
+    /// <summary>Environments this deployment may serve (required; no default). The configuration binder appends configured array items to an
+    /// initialized default, so a non-empty default here would silently widen what a deployment allows. PROD must be listed explicitly.</summary>
+    public string[] AllowedEnvironments { get; set; } = [];
 
     /// <summary>Release-level production gate for invoice sends (independent of each customer's grant). Default false.</summary>
     public bool ReleaseAllowsProductionSends { get; set; }
@@ -57,6 +57,7 @@ public sealed class GatewayHostOptions
             if (key.Length != 32) throw new InvalidOperationException($"Gateway:CredentialKeys:{keyRef} must be 256 bits.");
             CryptographicOperations.ZeroMemory(key);
         }
+        if (AllowedEnvironments.Length == 0) throw new InvalidOperationException("Gateway:AllowedEnvironments must list at least one of DEMO, TEST, PROD.");
         foreach (var env in AllowedEnvironments)
             if (env is not ("DEMO" or "TEST" or "PROD")) throw new InvalidOperationException("Gateway:AllowedEnvironments accepts DEMO, TEST, PROD.");
         if (AllowedEnvironments.Contains("DEMO") && string.IsNullOrWhiteSpace(SimulatorDatabase))

@@ -10,7 +10,7 @@ namespace InvoiceOS.IntegrationTests.Api;
 /// when no write gateway is configured (never a fake success). Synthetic DEMO data only.</summary>
 public sealed class ApiBillingTests(PostgresFixture pg)
 {
-    private static async Task<(Guid Customer, Guid Series)> MasterDataAsync(ApiClient c, string basePath)
+    internal static async Task<(Guid Customer, Guid Series)> MasterDataAsync(ApiClient c, string basePath)
     {
         var settings = await c.GetAsync($"{basePath}/settings");
         await c.PutAsync($"{basePath}/seller", new { addressLine1 = "ul. Syntetyczna 1, 00-001 Warszawa", addressLine2 = (string?)null,
@@ -26,10 +26,10 @@ public sealed class ApiBillingTests(PostgresFixture pg)
         return (customer, series);
     }
 
-    private static object Draft(Guid customer, Guid series, decimal qty) => new
+    internal static object Draft(Guid customer, Guid series, decimal qty, string description = "Usługa księgowa DEMO") => new
     {
         seriesId = series, customerId = customer, issueDate = "2026-12-01", saleDate = "2026-12-01", currency = "PLN",
-        lines = new[] { new { description = "Usługa księgowa DEMO", unit = "usł.", quantity = qty, unitNetPrice = 1000.00m, vatRateCode = "23" } },
+        lines = new[] { new { description, unit = "usł.", quantity = qty, unitNetPrice = 1000.00m, vatRateCode = "23" } },
         paymentDueDate = "2026-12-15", bankAccount = (string?)null, exemptionBasis = (string?)null, issuanceMode = "Online", issuePlace = (string?)null, annex15Declared = (bool?)null,
     };
 

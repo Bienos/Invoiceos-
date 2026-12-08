@@ -8,6 +8,7 @@ using InvoiceOS.Infrastructure.Database;
 using InvoiceOS.Infrastructure.Jobs;
 using InvoiceOS.IntegrationTests.Support;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,10 +21,14 @@ public sealed class ApiHost : WebApplicationFactory<Program>
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly Dictionary<string, string?> _settings;
+    private readonly Action<IServiceCollection>? _services;
     public ServiceProvider WorkerServices { get; }
 
-    public ApiHost(PostgresFixture pg, Dictionary<string, string?>? extra = null)
+    /// <param name="services">Extra service configuration applied to both the API host and the worker provider (e.g. routing the gateway
+    /// HTTP clients to in-process gateways).</param>
+    public ApiHost(PostgresFixture pg, Dictionary<string, string?>? extra = null, Action<IServiceCollection>? services = null)
     {
+        _services = services;
         var root = Path.Combine(pg.BlobRoot, "api-" + Guid.NewGuid().ToString("N")[..8]);
         _settings = new Dictionary<string, string?>
         {
@@ -42,6 +47,7 @@ public sealed class ApiHost : WebApplicationFactory<Program>
         var sc = new ServiceCollection();
         sc.AddLogging();
         sc.AddInvoiceOsInfrastructure(cfg, DbRole.Worker);
+        services?.Invoke(sc);
         WorkerServices = sc.BuildServiceProvider();
     }
 
@@ -49,6 +55,7 @@ public sealed class ApiHost : WebApplicationFactory<Program>
     {
         builder.UseEnvironment("Testing");
         foreach (var kv in _settings) builder.UseSetting(kv.Key, kv.Value);
+        if (_services is not null) builder.ConfigureTestServices(_services);
     }
 
     public ApiClient NewClient() => new(CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true, AllowAutoRedirect = false, BaseAddress = new Uri("http://localhost") }));

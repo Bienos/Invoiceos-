@@ -215,10 +215,12 @@ public sealed class DbSession
     public static string ToJson(object value) => JsonSerializer.Serialize(value, Json);
 }
 
-/// <summary>Defence in depth for audit details: bounded size and no obvious payload (NIP-like, IBAN-like, long free text).</summary>
+/// <summary>Defence in depth for audit details: bounded size and no obvious payload (NIP-like, IBAN-like, long free text). Digit runs inside a
+/// longer alphanumeric token (hashes, identifiers) are not identifiers on their own: a SHA-256 hex digest regularly contains ten consecutive
+/// digits, and treating that as a NIP would make ordinary operations fail at random.</summary>
 public static partial class AuditDetails
 {
-    [System.Text.RegularExpressions.GeneratedRegex(@"(?<![0-9])[0-9]{10}(?![0-9])|PL[0-9]{26}|[0-9]{26}", System.Text.RegularExpressions.RegexOptions.CultureInvariant, 200)]
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?<![0-9A-Za-z])(?:[0-9]{10}|(?:PL)?[0-9]{26})(?![0-9A-Za-z])", System.Text.RegularExpressions.RegexOptions.CultureInvariant, 200)]
     private static partial System.Text.RegularExpressions.Regex Sensitive();
 
     public static void EnsureSafe(string json)
