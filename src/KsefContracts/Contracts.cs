@@ -88,3 +88,41 @@ public static class GatewayRoutes
     public const string Health = "/health/ready";
     public const string AuthHeader = "X-Gateway-Auth";
 }
+
+/// <summary>Service-to-service request authentication between Worker/API and the gateways: HMAC-SHA256 over timestamp, method, path and body
+/// hash with a per-gateway shared secret (deployment secret; in AWS the services additionally sit in private subnets with security groups).
+/// Requests older than 60 s are rejected.</summary>
+public static class GatewayAuth
+{
+    public static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(60);
+
+    public static string Sign(string secret, DateTimeOffset now, string method, string path, ReadOnlySpan<byte> body)
+    {
+        var ts = now.ToUnixTimeSeconds();
+        return "t=" + ts.ToString(System.Globalization.CultureInfo.InvariantCulture) + ",v1=" + Mac(secret, ts, method, path, body);
+    }
+
+    public static bool Verify(string secret, string? header, DateTimeOffset now, string method, string path, ReadOnlySpan<byte> body)
+    {
+        if (string.IsNullOrEmpty(secret) || string.IsNullOrEmpty(header)) return false;
+        long ts = 0; string? v1 = null;
+        foreach (var part in header.Split(','))
+        {
+            var kv = part.Split('=', 2);
+            if (kv.Length != 2) continue;
+            if (kv[0] == "t" && !long.TryParse(kv[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out ts)) return false;
+            if (kv[0] == "v1") v1 = kv[1];
+        }
+        if (v1 is null || ts == 0) return false;
+        if (Math.Abs(now.ToUnixTimeSeconds() - ts) > Tolerance.TotalSeconds) return false;
+        var expected = Mac(secret, ts, method, path, body);
+        return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(System.Text.Encoding.ASCII.GetBytes(expected), System.Text.Encoding.ASCII.GetBytes(v1));
+    }
+
+    private static string Mac(string secret, long ts, string method, string path, ReadOnlySpan<byte> body)
+    {
+        var bodyHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(body));
+        var payload = System.Text.Encoding.UTF8.GetBytes(ts.ToString(System.Globalization.CultureInfo.InvariantCulture) + "." + method.ToUpperInvariant() + "." + path + "." + bodyHash);
+        return Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(System.Text.Encoding.UTF8.GetBytes(secret), payload));
+    }
+}

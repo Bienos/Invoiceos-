@@ -1,0 +1,193 @@
+using InvoiceOS.Application.Common;
+using InvoiceOS.Domain.Common;
+using InvoiceOS.Infrastructure.Database;
+using InvoiceOS.Infrastructure.Features.Commercial;
+using InvoiceOS.Infrastructure.Gateways;
+using InvoiceOS.Infrastructure.Jobs;
+using InvoiceOS.Infrastructure.Storage;
+using InvoiceOS.KsefContracts;
+
+namespace InvoiceOS.Infrastructure.Features.Billing;
+
+public sealed record ReconcilePayload(Guid InvoiceId, Guid AttemptId, int Round);
+
+/// <summary>
+/// Worker side of KSeF issuance. The attempt row (state Submitting, fencing token) is committed BEFORE the network call; the gateway re-checks it
+/// together with the approval hash. Any failure after the request may have left the process is recorded as SubmittedUnknown and reconciled
+/// (status by element reference, then lookup by content hash) — never blindly resent. Exactly-once across KSeF is not claimed: duplicates are
+/// prevented by the single-open-attempt constraint and by reconciliation before any new attempt.
+/// </summary>
+public sealed class SubmissionProcessor(Db worker, IKsefWriteGatewayClient gateway, ObjectStorage storage, TimeProvider time)
+{
+    public const string ReconcileJobKind = "ksef.reconcile_submission";
+    public const int MaxReconcileRounds = 30;
+
+    public sealed record Outcome(string Result, TimeSpan? RetryAfter);
+
+    public async Task<Outcome> SubmitAsync(AccessContext ctx, ClaimedJob job, CancellationToken ct)
+    {
+        var companyId = job.CompanyId!.Value;
+        var p = job.PayloadAs<SubmitPayload>();
+
+        // 1. Create the attempt (durable) — or stop if the invoice is no longer in a sendable state.
+        var attempt = await worker.RunAsync(ctx, async s =>
+        {
+            await s.AssertFenceAsync(job);
+            var inv = await s.QuerySingleOrDefaultAsync<(string Status, int Version, string? Env)?>(
+                "SELECT status, current_version, ksef_environment FROM app.invoices WHERE company_id = @companyId AND id = @id FOR UPDATE", new { companyId, id = p.InvoiceId });
+            if (inv is null || inv.Value.Status is not (InvoiceStatus.Queued or InvoiceStatus.OfflineIssued) || inv.Value.Version != p.Version) return ((Guid, byte[])?)null;
+            var open = await s.ExecuteScalarAsync<bool>(
+                "SELECT EXISTS (SELECT 1 FROM app.submission_attempts WHERE company_id = @companyId AND invoice_id = @id AND state IN ('Submitting','SubmittedUnknown','Submitted'))",
+                new { companyId, id = p.InvoiceId });
+            if (open) return null;
+            var no = await s.ExecuteScalarAsync<int>("SELECT coalesce(max(attempt_no), 0) + 1 FROM app.submission_attempts WHERE company_id = @companyId AND invoice_id = @id",
+                new { companyId, id = p.InvoiceId });
+            var attemptId = Guid.CreateVersion7();
+            await s.ExecuteAsync("""
+                INSERT INTO app.submission_attempts (tenant_id, company_id, id, invoice_id, version, xml_sha256, attempt_no, state, job_id, fencing_token)
+                VALUES (app.tenant_id(), @companyId, @attemptId, @id, @v, @sha, @no, 'Submitting', @job, @token)
+                """, new { companyId, attemptId, id = p.InvoiceId, v = p.Version, sha = p.XmlSha256, no, job = job.Id, token = job.FencingToken });
+            if (inv.Value.Status == InvoiceStatus.Queued)
+                await s.ExecuteAsync("UPDATE app.invoices SET status = 'Submitting', updated_at = now(), row_version = row_version + 1 WHERE company_id = @companyId AND id = @id",
+                    new { companyId, id = p.InvoiceId });
+            var objId = await s.QuerySingleAsync<Guid>("SELECT xml_object_id FROM app.invoice_versions WHERE company_id = @companyId AND invoice_id = @id AND version = @v",
+                new { companyId, id = p.InvoiceId, v = p.Version });
+            var xml = await storage.ReadBytesAsync(s, companyId, objId);
+            if (!string.Equals(Hashing.Sha256Hex(xml), p.XmlSha256, StringComparison.Ordinal)) throw new InvalidOperationException("XML_HASH_MISMATCH");
+            return (attemptId, xml);
+        }, ct);
+        if (attempt is null) return new Outcome("NOT_SENDABLE", null);
+        var (attemptIdValue, xmlBytes) = attempt.Value;
+
+        // 2. Send through the write gateway.
+        SubmitInvoiceResponse? res = null;
+        GatewayException? failure = null;
+        try
+        {
+            res = await gateway.SubmitAsync(new SubmitInvoiceRequest(new ConnectionRef(job.TenantId, companyId, job.ConnectionId!.Value, job.ConnectionEpoch ?? 0),
+                p.InvoiceId, attemptIdValue, job.FencingToken, Convert.ToBase64String(xmlBytes), p.XmlSha256, p.Offline, $"{p.InvoiceId:N}:{p.Version}:{p.XmlSha256}"), ct);
+        }
+        catch (GatewayException ex)
+        {
+            failure = ex;
+        }
+
+        // 3. Record the outcome. Unknown → reconcile; definite pre-send refusal → Failed (safe to retry after fixing the cause).
+        return await worker.RunAsync(ctx, async s =>
+        {
+            string state, invoiceStatus;
+            if (res is not null)
+            {
+                (state, invoiceStatus) = res.Outcome switch
+                {
+                    "SENT" => ("Submitted", InvoiceStatus.Submitted),
+                    "REJECTED" => ("Rejected", InvoiceStatus.Rejected),
+                    _ => ("SubmittedUnknown", InvoiceStatus.SubmittedUnknown),
+                };
+            }
+            else if (failure!.OutcomeUnknown)
+            {
+                (state, invoiceStatus) = ("SubmittedUnknown", InvoiceStatus.SubmittedUnknown);
+            }
+            else
+            {
+                (state, invoiceStatus) = ("Failed", InvoiceStatus.Failed);
+            }
+            await s.ExecuteAsync("""
+                UPDATE app.submission_attempts SET state = @state, element_reference = @el, status_code = @code, status_description = left(@desc, 500),
+                  outcome_known = @known, finished_at = CASE WHEN @known THEN now() END
+                WHERE company_id = @companyId AND id = @attemptId
+                """, new
+            {
+                companyId, attemptId = attemptIdValue, state, el = res?.ElementReference, code = res?.StatusCode,
+                desc = res?.StatusDescription ?? failure?.Code, known = state is "Rejected" or "Failed",
+            });
+            await s.ExecuteAsync("UPDATE app.invoices SET status = @st, updated_at = now(), row_version = row_version + 1 WHERE company_id = @companyId AND id = @id",
+                new { companyId, id = p.InvoiceId, st = invoiceStatus });
+            if (state is "Submitted" or "SubmittedUnknown")
+                await s.EnqueueAsync(new JobRequest(ReconcileJobKind, $"reconcile:{attemptIdValue:N}:0", companyId, new ReconcilePayload(p.InvoiceId, attemptIdValue, 0),
+                    RunAfter: time.GetUtcNow().AddSeconds(state == "Submitted" ? 5 : 30), MaxAttempts: 5, RequestedBy: job.RequestedBy,
+                    ConnectionId: job.ConnectionId, ConnectionEpoch: job.ConnectionEpoch));
+            await s.AuditAsync("invoice.submission_" + state.ToLowerInvariant(), "invoice", p.InvoiceId.ToString(), companyId, new { attempt = attemptIdValue, code = failure?.Code });
+            return new Outcome(state, null);
+        }, ct);
+    }
+
+    /// <summary>Resolves Submitted/SubmittedUnknown attempts: status by element reference; without one, lookup by content hash. A conclusive
+    /// "not found" marks the attempt ProvedAbsent and returns the invoice to Approved so a person may decide to resend.</summary>
+    public async Task<Outcome> ReconcileAsync(AccessContext ctx, ClaimedJob job, CancellationToken ct)
+    {
+        var companyId = job.CompanyId!.Value;
+        var p = job.PayloadAs<ReconcilePayload>();
+        var a = await worker.RunAsync(ctx, async s =>
+        {
+            await s.AssertFenceAsync(job);
+            return await s.QuerySingleOrDefaultAsync<(string State, string? Element, string? Session, string Sha, DateOnly? IssueDate, string Nip)?>("""
+                SELECT a.state, a.element_reference, ks.reference_number, a.xml_sha256, i.issue_date, c.nip
+                FROM app.submission_attempts a JOIN app.invoices i ON i.tenant_id = a.tenant_id AND i.company_id = a.company_id AND i.id = a.invoice_id
+                JOIN app.companies c ON c.tenant_id = a.tenant_id AND c.id = a.company_id
+                LEFT JOIN app.ksef_sessions ks ON ks.tenant_id = a.tenant_id AND ks.company_id = a.company_id AND ks.id = a.session_id
+                WHERE a.company_id = @companyId AND a.id = @attempt
+                """, new { companyId, attempt = p.AttemptId });
+        }, ct);
+        if (a is null || a.Value.State is not ("Submitted" or "SubmittedUnknown")) return new Outcome("NOTHING_TO_RECONCILE", null);
+        var connRef = new ConnectionRef(job.TenantId, companyId, job.ConnectionId!.Value, job.ConnectionEpoch ?? 0);
+
+        string? ksefNumber = null, upo = null, newState = null, note = null;
+        int? code = null; string? desc = null;
+        if (a.Value.Element is not null)
+        {
+            var st = await gateway.StatusAsync(new SubmissionStatusRequest(connRef, a.Value.Session ?? "", a.Value.Element), ct);
+            code = st.StatusCode; desc = st.StatusDescription;
+            switch (st.Status)
+            {
+                case "ACCEPTED": newState = "Accepted"; ksefNumber = st.KsefNumber; upo = st.UpoXmlBase64; break;
+                case "REJECTED": newState = "Rejected"; break;
+            }
+        }
+        else
+        {
+            var day = a.Value.IssueDate ?? DateOnly.FromDateTime(time.GetUtcNow().UtcDateTime);
+            var from = new DateTimeOffset(day.AddDays(-1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+            var lookup = await gateway.LookupByHashAsync(new LookupByHashRequest(connRef, a.Value.Sha, from, from.AddDays(3), a.Value.Nip), ct);
+            if (lookup.Found) { newState = "Accepted"; ksefNumber = lookup.KsefNumber; note = "FOUND_BY_HASH"; }
+            else if (lookup.Conclusive) { newState = "ProvedAbsent"; note = "NOT_FOUND_BY_HASH:" + lookup.Reason; }
+            else note = "LOOKUP_INCONCLUSIVE:" + lookup.Reason;
+        }
+
+        return await worker.RunAsync(ctx, async s =>
+        {
+            await s.AssertFenceAsync(job);
+            if (newState is null)
+            {
+                await s.ExecuteAsync("UPDATE app.submission_attempts SET reconciliation_note = left(@note, 500), status_code = coalesce(@code, status_code) WHERE company_id = @companyId AND id = @id",
+                    new { companyId, id = p.AttemptId, note = note ?? "PROCESSING", code });
+                if (p.Round + 1 >= MaxReconcileRounds)
+                {
+                    await s.AuditAsync("invoice.reconcile_exhausted", "invoice", p.InvoiceId.ToString(), companyId);
+                    return new Outcome("RECONCILE_REQUIRED_HUMAN", null);
+                }
+                var delay = TimeSpan.FromSeconds(Math.Min(3600, 15 * Math.Pow(2, Math.Min(p.Round, 8))));
+                await s.EnqueueAsync(new JobRequest(ReconcileJobKind, $"reconcile:{p.AttemptId:N}:{p.Round + 1}", companyId, p with { Round = p.Round + 1 },
+                    RunAfter: time.GetUtcNow().Add(delay), MaxAttempts: 5, RequestedBy: job.RequestedBy, ConnectionId: job.ConnectionId, ConnectionEpoch: job.ConnectionEpoch));
+                return new Outcome("PENDING", null);
+            }
+            Guid? upoObj = null;
+            if (upo is not null) upoObj = (await storage.PutBytesAsync(s, companyId, "UPO", "application/xml", Convert.FromBase64String(upo))).Id;
+            await s.ExecuteAsync("""
+                UPDATE app.submission_attempts SET state = @state, ksef_number = @ksef, status_code = coalesce(@code, status_code), status_description = coalesce(left(@desc, 500), status_description),
+                  outcome_known = true, reconciliation_note = left(@note, 500), finished_at = now()
+                WHERE company_id = @companyId AND id = @id
+                """, new { companyId, id = p.AttemptId, state = newState, ksef = ksefNumber, code, desc, note });
+            var invStatus = newState switch { "Accepted" => InvoiceStatus.Accepted, "Rejected" => InvoiceStatus.Rejected, _ => InvoiceStatus.Approved };
+            await s.ExecuteAsync("""
+                UPDATE app.invoices SET status = @st, ksef_number = coalesce(@ksef, ksef_number), upo_object_id = coalesce(@upo, upo_object_id),
+                  accepted_at = CASE WHEN @st = 'Accepted' THEN now() ELSE accepted_at END, updated_at = now(), row_version = row_version + 1
+                WHERE company_id = @companyId AND id = @id
+                """, new { companyId, id = p.InvoiceId, st = invStatus, ksef = ksefNumber, upo = upoObj });
+            if (newState == "Accepted") await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), invoices: 1);
+            await s.AuditAsync("invoice.ksef_" + newState.ToLowerInvariant(), "invoice", p.InvoiceId.ToString(), companyId, new { attempt = p.AttemptId, code });
+            return new Outcome(newState, null);
+        }, ct);
+    }
+}
