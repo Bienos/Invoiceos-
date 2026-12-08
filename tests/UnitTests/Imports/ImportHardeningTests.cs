@@ -150,9 +150,10 @@ public class ImportHardeningTests
     [Fact]
     public void Erp_import_rejected_rows_hash_or_count_mismatch_make_coverage_incomplete()
     {
-        var (m, csv) = Erp("1;;FV/1;PLN;abc;2026-11-02;Z\n2;;FV/2;XX1;1,00;2026-11-03;B\n3;;FV/3;PLN;1,00;2026-11-03;Q\n1;;dup;PLN;1,00;2026-11-03;B\n", 4);
+        // A duplicate is detected against accepted rows only (a rejected row never reserves its id): row 5 duplicates accepted row 4.
+        var (m, csv) = Erp("1;;FV/1;PLN;abc;2026-11-02;Z\n2;;FV/2;XX1;1,00;2026-11-03;B\n3;;FV/3;PLN;1,00;2026-11-03;Q\n4;;FV/4;PLN;1,00;2026-11-03;B\n4;;dup;PLN;1,00;2026-11-03;B\n", 5);
         using var imp = new ErpNeutralImporter(m, new MemoryStream(csv));
-        Assert.Empty(imp.Rows().ToList());
+        Assert.Equal("4", Assert.Single(imp.Rows().ToList()).ExternalId);
         var s = imp.Summary();
         Assert.Equal("INCOMPLETE", s.CoverageStatus);
         Assert.Equal(["INVALID_AMOUNT", "INVALID_CURRENCY", "UNMAPPED_VALUE", "DUPLICATE_EXTERNAL_ID"], s.Rejected.Select(r => r.Code));

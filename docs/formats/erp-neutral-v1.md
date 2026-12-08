@@ -42,39 +42,43 @@ Both files are stored encrypted as immutable originals before the job is queued.
 
 ### 2.1 Parsing rules
 
-- The worker decodes the stored manifest bytes with `Encoding.UTF8.GetString`.
-  - Invalid UTF-8 bytes are replaced with U+FFFD. They are not rejected.
-  - **A UTF-8 byte-order mark is not stripped.** A manifest that starts with a BOM is not valid JSON and fails with
-    `MANIFEST_INVALID`.
-- The JSON is deserialized with `System.Text.Json` defaults plus `MaxDepth = 8`. This means:
+- The worker reads the stored manifest bytes with a strict UTF-8 decoder (`ErpManifest.Parse(byte[])`):
+  - invalid UTF-8 bytes fail with `MANIFEST_INVALID` (they are not replaced);
+  - one leading UTF-8 byte-order mark (`EF BB BF`) is accepted and ignored;
+  - UTF-16 and UTF-32 manifests (with or without a BOM) are not valid UTF-8 JSON and fail with `MANIFEST_INVALID`.
+- The JSON is deserialized with `System.Text.Json` defaults plus `MaxDepth = 8`, `RespectNullableAnnotations = true` and
+  `AllowDuplicateProperties = false`. This means:
   - property names are **case-sensitive**. For example, `"Format"` is not `"format"`, so the manifest fails with
     `MANIFEST_UNSUPPORTED_FORMAT`.
   - unknown properties are ignored.
+  - a property that appears twice in the same object fails with `MANIFEST_INVALID`.
   - comments and trailing commas are not allowed (`MANIFEST_INVALID`).
   - numbers must be JSON numbers. `"recordCount": "2"` and `"recordCount": 2.0` both fail with `MANIFEST_INVALID`.
   - dates must be `"YYYY-MM-DD"` strings. A date-time string for `periodFrom` fails with `MANIFEST_INVALID`.
 - Any JSON syntax or type error gives `MANIFEST_INVALID`.
+- The manifest is always validated completely (section 2.3) before the CSV is read. Every manifest error is a
+  `MANIFEST_*` domain error: the import ends `FAILED` once with that code and the job is not retried.
 
 ### 2.2 Fields
 
 | Field | JSON type | Default if omitted | Allowed values / rule | Error if violated |
 |---|---|---|---|---|
 | `format` | string | `""` | exactly `invoiceos.erp-neutral/1` | `MANIFEST_UNSUPPORTED_FORMAT` |
-| `sourceSystem` | string | `""` | free text, not validated. Stored in the snapshot, truncated to 100 characters. | — |
+| `sourceSystem` | string | `""` | free text, at most 100 characters. Stored in the snapshot as given (never truncated). | `MANIFEST_INVALID` if longer than 100 characters or `null` |
 | `exportedAt` | string (ISO 8601 date-time, parsed as `DateTimeOffset`) | null | Optional. Only checked as JSON. Not used by the import. | `MANIFEST_INVALID` if unparseable |
-| `periodFrom` | string `YYYY-MM-DD` | `0001-01-01` | Stored as the snapshot period start. | `MANIFEST_INVALID` if unparseable |
-| `periodTo` | string `YYYY-MM-DD` | `0001-01-01` | Must be on or after `periodFrom`. | `MANIFEST_INVALID` ("period is inverted") |
+| `periodFrom` | string `YYYY-MM-DD` | **required** | First issue date covered by the export (inclusive). Stored as the snapshot period start. Rows are checked against it (section 3.6). | `MANIFEST_INVALID` if missing, `null` or unparseable |
+| `periodTo` | string `YYYY-MM-DD` | **required** | Last issue date covered (inclusive). Must be on or after `periodFrom`. | `MANIFEST_INVALID` if missing, `null`, unparseable or before `periodFrom` |
 | `direction` | string | `"both"` | `incoming`, `outgoing` or `both` (exact, lower case) | `MANIFEST_INVALID` |
-| `postingStates` | array of strings | `[]` | Must be non-empty. Each element is `buffer` or `posted` (exact, lower case). Duplicates are not rejected. | `MANIFEST_INVALID` |
+| `postingStates` | array of strings | `[]` | Must be non-empty. Each element is `buffer` or `posted` (exact, lower case). Duplicates are not rejected. Rows are checked against it (section 3.6). | `MANIFEST_INVALID` |
 | `completeness` | string | `"partial"` | `complete` or `partial` (exact, lower case) | `MANIFEST_INVALID` |
 | `recordCount` | integer (64-bit) | `0` | No range check. Compared with the number of data rows read (section 5). | `MANIFEST_INVALID` if not an integer |
-| `file` | object | object with the defaults below | — | — |
-| `file.sha256` | string | `""` | Must be exactly 64 characters. **Only the length is checked**, not that it is hex. Compared case-insensitively with the computed lower-case hex SHA-256 of the CSV bytes. | `MANIFEST_INVALID` if the length is not 64 |
+| `file` | object | object with the defaults below | Must not be `null`. | `MANIFEST_INVALID` |
+| `file.sha256` | string | `""` | Exactly 64 hexadecimal characters (`0-9`, `a-f`, `A-F`). Compared case-insensitively with the computed lower-case hex SHA-256 of the CSV bytes. | `MANIFEST_INVALID` |
 | `file.encoding` | string | `"utf-8"` | exactly `utf-8` (lower case; `UTF-8` is rejected) | `MANIFEST_INVALID` |
 | `file.delimiter` | string | `";"` | `";"`, `","` or `"\t"` (tab) | `MANIFEST_INVALID` |
 | `file.decimalSeparator` | string | `","` | `"."` or `","` | `MANIFEST_INVALID` |
-| `columns` | object: logical name → CSV header name | `{}` | Must map every required logical column (section 3.3). Every key must be a known logical column. | `MANIFEST_MISSING_COLUMN`, `MANIFEST_UNKNOWN_COLUMN` |
-| `valueMaps` | object: logical name → object (source value → target value) | `{}` | Keys are not validated. Only `postingState`, `direction` and `outOfKsefScope` are consulted (section 3.5). | — |
+| `columns` | object: logical name → CSV header name | `{}` | Must not be `null`. Must map every required logical column (section 3.3). Every key must be a known logical column. A mapped header name must not be `null`, empty or only whitespace. | `MANIFEST_INVALID`, `MANIFEST_MISSING_COLUMN`, `MANIFEST_UNKNOWN_COLUMN` |
+| `valueMaps` | object: logical name → object (source value → target value) | `{}` | Must not be `null`; no map and no target value may be `null`. Keys are not validated. Only `postingState`, `direction` and `outOfKsefScope` are consulted (section 3.5). | `MANIFEST_INVALID` |
 
 `file.delimiter` and `file.decimalSeparator` can both be `","`. The parser does not prevent it. In that case, an
 amount that contains a comma must be quoted in the CSV.
@@ -84,36 +88,38 @@ amount that contains a comma must be quoted in the CSV.
 `ErpManifest.Validate()` runs the checks below in this order and stops at the first failure:
 
 1. `format` (`MANIFEST_UNSUPPORTED_FORMAT`)
-2. `periodTo >= periodFrom` (`MANIFEST_INVALID`)
-3. `direction` (`MANIFEST_INVALID`)
-4. `completeness` (`MANIFEST_INVALID`)
-5. `postingStates` (`MANIFEST_INVALID`)
-6. required columns (`MANIFEST_MISSING_COLUMN`)
-7. unknown columns (`MANIFEST_UNKNOWN_COLUMN`)
-8. `file.delimiter` (`MANIFEST_INVALID`)
-9. `file.decimalSeparator` (`MANIFEST_INVALID`)
-10. `file.encoding` (`MANIFEST_INVALID`)
-11. `file.sha256` length (`MANIFEST_INVALID`)
+2. `sourceSystem` is not `null` and at most 100 characters (`MANIFEST_INVALID`)
+3. `periodFrom` and `periodTo` are present (`MANIFEST_INVALID`)
+4. `periodTo >= periodFrom` (`MANIFEST_INVALID`)
+5. `direction` (`MANIFEST_INVALID`)
+6. `completeness` (`MANIFEST_INVALID`)
+7. `postingStates` (`MANIFEST_INVALID`)
+8. `columns` is not `null` (`MANIFEST_INVALID`)
+9. required columns (`MANIFEST_MISSING_COLUMN`)
+10. per entry of `columns`, in manifest order: unknown key (`MANIFEST_UNKNOWN_COLUMN`), then empty header name (`MANIFEST_INVALID`)
+11. `valueMaps` and its entries are not `null` (`MANIFEST_INVALID`)
+12. `file` is not `null` (`MANIFEST_INVALID`)
+13. `file.delimiter` (`MANIFEST_INVALID`)
+14. `file.decimalSeparator` (`MANIFEST_INVALID`)
+15. `file.encoding` (`MANIFEST_INVALID`)
+16. `file.sha256` is 64 hex characters (`MANIFEST_INVALID`)
 
 When the manifest is rejected, the import ends `FAILED` with that code as `error_code`, and no snapshot is created.
+An `ERP_NEUTRAL` import row without a stored manifest fails with `MANIFEST_REQUIRED`.
 
-### 2.4 JSON `null` values (not handled by the validator)
+### 2.4 JSON `null` values
 
-`null` is accepted by the deserializer for any reference-typed field. The validator does not turn `null` into a
-`MANIFEST_*` code in every case:
+`null` never reaches the importer:
 
-| Field set to `null` | What the code does |
+| Field set to `null` | Result |
 |---|---|
 | `format` | `MANIFEST_UNSUPPORTED_FORMAT` |
-| `direction`, `completeness`, `file.encoding`, `file.delimiter`, `file.decimalSeparator` | `MANIFEST_INVALID` |
-| `file`, `columns`, `postingStates`, `file.sha256` | `NullReferenceException` during validation |
-| `sourceSystem` | `NullReferenceException` when the snapshot is written |
-| `valueMaps` | `NullReferenceException` at the first non-empty `postingState`, `direction` or `outOfKsefScope` cell |
-| a value inside `columns` | the header lookup never matches, so the file fails with `CSV_COLUMN_NOT_FOUND` |
-| a target value inside a `valueMaps` entry | treated like an empty cell (the manifest fallback applies, section 3.6) |
-
-A `NullReferenceException` is not a domain error. The job runner retries it as an unexpected error. After the job's 3
-attempts, the import ends `FAILED` with `error_code` `UNEXPECTED_NULLREFERENCEEXCEPTION`.
+| `sourceSystem`, `file`, `columns`, `valueMaps`, `postingStates`, `file.sha256`, `file.encoding`, `file.delimiter`, `file.decimalSeparator`, `direction`, `completeness` | `MANIFEST_INVALID` (rejected by the deserializer, because these members are non-nullable, or by the validator) |
+| `periodFrom`, `periodTo` | `MANIFEST_INVALID` (required) |
+| an element of `postingStates` | `MANIFEST_INVALID` |
+| a value inside `columns` | `MANIFEST_INVALID` |
+| a map, or a target value inside a map, in `valueMaps` | `MANIFEST_INVALID` |
+| `exportedAt` | accepted (optional) |
 
 ---
 
@@ -121,12 +127,13 @@ attempts, the import ends `FAILED` with `error_code` `UNEXPECTED_NULLREFERENCEEX
 
 ### 3.1 Encoding
 
-- The bytes are decoded as UTF-8 with `throwOnInvalidBytes: true`. Invalid UTF-8 anywhere in the file is a
-  file-level error: `CSV_ENCODING_INVALID`.
-- A leading UTF-8 BOM (`EF BB BF`) is accepted and skipped (`detectEncodingFromByteOrderMarks: true`).
-- The same BOM detection also recognizes UTF-16 LE/BE and UTF-32 LE/BE BOMs. **A UTF-16 or UTF-32 file that starts with
-  a BOM is decoded and imported, even though the manifest can only declare `utf-8`.** This was checked against the
-  built `InvoiceOS.Domain.dll`.
+- The bytes are decoded as strict UTF-8 (`StrictUtf8TextReader`: `UTF8Encoding(throwOnInvalidBytes: true)`, **no**
+  byte-order-mark detection). Invalid UTF-8 anywhere in the file, including an incomplete multi-byte sequence at the
+  very end, is a file-level error: `CSV_ENCODING_INVALID`.
+- One leading UTF-8 BOM (`EF BB BF`) is accepted and skipped.
+- UTF-16 and UTF-32 files are rejected with `CSV_ENCODING_INVALID`, with or without a BOM: their BOMs are invalid
+  UTF-8, and a BOM-less UTF-16/UTF-32 file contains NUL characters.
+- A NUL character (U+0000) anywhere in the file is rejected with `CSV_ENCODING_INVALID`.
 - The SHA-256 is computed over **all raw bytes of the file**, including any BOM and any bytes after the last record.
 
 ### 3.2 CSV syntax (`CsvStreamReader`)
@@ -149,7 +156,8 @@ The delimiter is `file.delimiter`. The quote character is always `"`.
   and does not affect row numbers. A line such as `;;;` or `"  "` is **not** blank. It is processed and normally
   rejected with `MISSING_REQUIRED`.
 - **Short and long rows.** Records with fewer fields than the header are allowed: missing cells are treated as empty.
-  Extra fields are ignored. There is no check that the column count matches the header.
+  Extra fields are ignored. There is no check that the column count matches the header. Every record, including the
+  header, may have at most 200 fields (section 8).
 
 ### 3.3 Header and logical columns
 
@@ -167,7 +175,7 @@ once, the first occurrence is used.
 | `invoiceNumber` | **yes** | Text | accepted as *missing* | `invoice_number` (column truncated to 256 characters) |
 | `currency` | **yes** | Exactly 3 ASCII capital letters `A`–`Z`. Only the shape is checked, not the ISO 4217 list. | row rejected (`INVALID_CURRENCY`) | `currency` |
 | `grossTotal` | **yes** | Amount (section 3.4) | accepted as *missing*, not zero | `gross_total`, `gross_status` = `PRESENT` or `MISSING` |
-| `issueDate` | **yes** | Date `YYYY-MM-DD` | accepted as *missing* | `issue_date` |
+| `issueDate` | **yes** | Date `YYYY-MM-DD`, within `periodFrom`..`periodTo` (section 3.6) | accepted as *missing* | `issue_date` |
 | `ksefNumber` | no | Text. The format is not validated. | missing | `ksef_number` (truncated to 64) |
 | `documentType` | no | Text. Not validated. | missing | `document_type` (truncated to 20) |
 | `issuerNip` | no | Text. Not validated as a NIP. | missing | `issuer_nip` (truncated to 32) |
@@ -176,7 +184,7 @@ once, the first occurrence is used.
 | `vatTotal` | no | Amount | missing | `vat_total` |
 | `postingState` | no | Value-mapped (section 3.5) | manifest fallback (section 3.6) | `posting_state` = `BUFFER`, `POSTED` or `UNKNOWN` |
 | `direction` | no | Value-mapped | manifest fallback | `direction` = `INCOMING`, `OUTGOING` or `UNKNOWN` |
-| `outOfKsefScope` | no | Value-mapped. `true` only if the resolved value is `true`, `1` or `yes`. | `false` | `out_of_ksef_scope` |
+| `outOfKsefScope` | no | Value-mapped (section 3.5). `true`, `1`, `yes` → true; `false`, `0`, `no` → false; anything else rejects the row. | `false` | `out_of_ksef_scope` |
 
 "Required" means **the manifest must map the column**. Only `externalId` and `currency` also need a non-empty value. An
 empty `invoiceNumber`, `grossTotal` or `issueDate` is accepted and stored as *missing*.
@@ -204,9 +212,11 @@ truncation applies only to the indexed database columns. The normalized JSON kee
      - at most 40 characters are allowed after the spaces are removed.
      - `1,` is read as `1` and `,5` as `0.5`.
      - negative amounts are accepted.
-  4. The value is parsed into a .NET `decimal` without rounding. **However, `net_total`, `vat_total` and `gross_total`
-     are `numeric(18,2)` columns.** PostgreSQL rounds any extra decimal places in those columns on insert, while the
-     normalized JSON keeps the exact parsed value. The magnitude must also fit `numeric(18,2)`.
+  4. The value is parsed into a .NET `decimal` without rounding. `net_total`, `vat_total` and `gross_total` are
+     `numeric(18,2)` columns, so the value must be storable exactly (`StoredAmount`):
+     - a value with a non-zero digit after the second decimal place (`1,005`) rejects the row with
+       `AMOUNT_SCALE_EXCEEDED`. Trailing zeros are exact and accepted (`1,500` is `1.50`). Nothing is rounded.
+     - a value whose absolute value exceeds `9999999999999999.99` rejects the row with `AMOUNT_OUT_OF_RANGE`.
 - **Currency:** trimmed, then exactly 3 characters in `A`–`Z`. `pln` is rejected.
 
 ### 3.5 `valueMaps`
@@ -229,21 +239,29 @@ The resolved value is then interpreted. Values are case-sensitive, because mappe
 |---|---|---|
 | `postingState` | `posted`, `buffer` | row rejected: `UNMAPPED_VALUE` (column `postingState`) |
 | `direction` | `incoming`, `outgoing` | row rejected: `UNMAPPED_VALUE` (column `direction`) |
-| `outOfKsefScope` | `true`, `1`, `yes` → `true` | **`false`, and the row is accepted.** An unmapped value is *not* rejected for this column. |
+| `outOfKsefScope` | `true`, `1`, `yes` → `true`; `false`, `0`, `no` → `false` | row rejected: `UNMAPPED_VALUE` (column `outOfKsefScope`) |
 
 A map target written as `"Posted"` (capital P) is therefore rejected with `UNMAPPED_VALUE`.
 
-### 3.6 Fallback to manifest values
+### 3.6 Fallback to manifest values and declared scope
 
 | Column | Cell empty, or column not mapped |
 |---|---|
-| `postingState` | If `postingStates` has exactly one element, that state is used. Otherwise the state is `UNKNOWN`. |
+| `postingState` | If `postingStates` lists exactly one distinct state, that state is used. Otherwise the state is `UNKNOWN`. |
 | `direction` | The manifest `direction` if it is `incoming` or `outgoing`. If it is `both`, the direction is `UNKNOWN`. |
 | `outOfKsefScope` | `false` |
 
-A **non-empty** row value is **not** checked against the manifest. A row with `postingState` = `posted` is accepted
-even when `postingStates` is `["buffer"]`. A row with direction `outgoing` is accepted even when the manifest
-direction is `incoming`. Likewise, `issueDate` is not checked against `periodFrom`/`periodTo`.
+Rows are checked against the scope the manifest declares; a row outside it is rejected, never accepted silently:
+
+| Row value | Rejected when | Code |
+|---|---|---|
+| `issueDate` (present) | before `periodFrom` or after `periodTo` | `OUTSIDE_DECLARED_PERIOD` |
+| `postingState` (resolved `posted`/`buffer`) | the state is not listed in `postingStates` | `POSTING_STATE_NOT_DECLARED` |
+| `direction` (resolved `incoming`/`outgoing`) | the manifest direction is the other one (`both` allows either) | `DIRECTION_NOT_DECLARED` |
+
+The period is interpreted as an **issue-date** range. A row with an empty `issueDate` is accepted with the date
+*missing* (it cannot be placed in or outside the period). An ERP register selected by another date (for example,
+posting or receipt date) must declare a period that covers the issue dates of its rows.
 
 ---
 
@@ -256,25 +274,31 @@ row is not stored.
 |---|---|---|---|
 | 1 | `externalId` is empty after trimming | `MISSING_REQUIRED` | `externalId` |
 | 2 | `externalId` is longer than 200 characters | `VALUE_TOO_LONG` | `externalId` |
-| 3 | `externalId` was already seen in this file | `DUPLICATE_EXTERNAL_ID` | `externalId` |
-| 4 | `currency` is invalid or empty | `INVALID_CURRENCY` | `currency` |
-| 5 | `grossTotal` is non-empty but not a valid amount | `INVALID_AMOUNT` | `grossTotal` |
-| 6 | `issueDate` is non-empty but not `YYYY-MM-DD` | `INVALID_DATE` | `issueDate` |
-| 7 | `netTotal` or `vatTotal` is non-empty but invalid | `INVALID_AMOUNT` | `netTotal/vatTotal` |
-| 8 | `postingState` resolves to anything other than `posted` or `buffer` | `UNMAPPED_VALUE` | `postingState` |
-| 9 | `direction` resolves to anything other than `incoming` or `outgoing` | `UNMAPPED_VALUE` | `direction` |
+| 3 | `currency` is invalid or empty | `INVALID_CURRENCY` | `currency` |
+| 4 | `grossTotal` is non-empty but not a valid amount / not storable exactly | `INVALID_AMOUNT` / `AMOUNT_SCALE_EXCEEDED` / `AMOUNT_OUT_OF_RANGE` | `grossTotal` |
+| 5 | `issueDate` is non-empty but not `YYYY-MM-DD` | `INVALID_DATE` | `issueDate` |
+| 6 | `issueDate` is outside `periodFrom`..`periodTo` | `OUTSIDE_DECLARED_PERIOD` | `issueDate` |
+| 7 | `netTotal` is non-empty but invalid / not storable exactly | `INVALID_AMOUNT` / `AMOUNT_SCALE_EXCEEDED` / `AMOUNT_OUT_OF_RANGE` | `netTotal` |
+| 8 | `vatTotal` is non-empty but invalid / not storable exactly | `INVALID_AMOUNT` / `AMOUNT_SCALE_EXCEEDED` / `AMOUNT_OUT_OF_RANGE` | `vatTotal` |
+| 9 | `postingState` resolves to anything other than `posted` or `buffer` | `UNMAPPED_VALUE` | `postingState` |
+| 10 | `postingState` is not listed in `postingStates` | `POSTING_STATE_NOT_DECLARED` | `postingState` |
+| 11 | `direction` resolves to anything other than `incoming` or `outgoing` | `UNMAPPED_VALUE` | `direction` |
+| 12 | `direction` contradicts the manifest `direction` | `DIRECTION_NOT_DECLARED` | `direction` |
+| 13 | `outOfKsefScope` resolves to anything other than `true`/`1`/`yes`/`false`/`0`/`no` | `UNMAPPED_VALUE` | `outOfKsefScope` |
+| 14 | `externalId` equals the identifier of an earlier **accepted** row | `DUPLICATE_EXTERNAL_ID` | `externalId` |
 
-**Duplicate `externalId`.** Identifiers are compared ordinally after trimming. The first occurrence keeps the
-identifier and every later row with the same identifier is rejected with `DUPLICATE_EXTERNAL_ID`. The identifier is
-registered at check 3, **before** checks 4–9. If the first occurrence is rejected by a later check (for example, an
-invalid currency), every later row with that identifier is still rejected as a duplicate.
+**Duplicate `externalId`.** Identifiers are compared ordinally after trimming. The duplicate check runs **last**, and
+only accepted rows register their identifier. A row rejected for any other reason does not reserve its identifier: if
+the first occurrence is rejected (for example, for an invalid currency) and a later row with the same identifier is
+valid, the later row is accepted. Every row after an accepted one with the same identifier is rejected with
+`DUPLICATE_EXTERNAL_ID`.
 
 **Row numbers.** The `row` value in a rejection is the 1-based number of the non-blank data record. The header is not
 counted and skipped blank lines are not counted. This is not the physical line number when the file has blank lines or
 multi-line quoted fields.
 
-**Rejection details** are kept for the first 1000 rejected rows only. Coverage uses the full count of rejected rows
-(section 5).
+**Rejection details** are kept for the first 1000 rejected rows only. `rows_rejected` and coverage use the full count
+of rejected rows (sections 5 and 6).
 
 ### File-level errors
 
@@ -282,17 +306,20 @@ A file-level error stops the import. The import ends `FAILED` with the code as `
 
 | Code | Cause |
 |---|---|
-| `MANIFEST_UNSUPPORTED_FORMAT`, `MANIFEST_INVALID`, `MANIFEST_MISSING_COLUMN`, `MANIFEST_UNKNOWN_COLUMN` | manifest (section 2) |
+| `MANIFEST_REQUIRED`, `MANIFEST_UNSUPPORTED_FORMAT`, `MANIFEST_INVALID`, `MANIFEST_MISSING_COLUMN`, `MANIFEST_UNKNOWN_COLUMN` | manifest (section 2) |
 | `CSV_EMPTY` | no header record |
 | `CSV_COLUMN_NOT_FOUND` | a mapped header name is not present |
-| `CSV_ENCODING_INVALID` | invalid UTF-8 |
+| `CSV_ENCODING_INVALID` | invalid UTF-8, UTF-16/UTF-32, or a NUL character (section 3.1) |
 | `CSV_UNTERMINATED_QUOTE` | end of file inside a quoted field |
 | `CSV_FIELD_TOO_LONG`, `CSV_TOO_MANY_COLUMNS`, `CSV_TOO_MANY_ROWS` | CSV limits (section 8) |
 
-The snapshot is created after the manifest is accepted and before the CSV is read. For any CSV-level error (every
-code above except the `MANIFEST_*` codes), that snapshot is set to `INCOMPLETE` with `coverage_reason` = the error
-code. Rows are written in batches of 1000 in the same transaction as the `FAILED` status. **Batches inserted before
-the failure are committed and stay in that `INCOMPLETE` snapshot.**
+**A failed import leaves nothing downstream.** The worker sets a database savepoint after the manifest is accepted and
+before the snapshot is created. If the CSV fails at any point (including after earlier batches of 1000 rows were
+written), the worker rolls back to that savepoint: the snapshot and every document row written by this import are
+removed, and only the `FAILED` import row (with `error_code`) and its `import.failed` audit entry are committed. A
+failed import therefore never appears in reconciliation (latest completed ERP snapshot), month-end readiness
+(`ERP_COVERAGE`), document lists, AI suggestions or data exports. The job itself completes (the failure is a validated
+result), so it is not retried.
 
 ---
 
@@ -305,7 +332,7 @@ Coverage is decided in two steps.
 - the manifest `completeness` is `complete`;
 - `rowsRead == recordCount`, where `rowsRead` counts all non-blank data rows, including rejected ones;
 - the SHA-256 of the file bytes equals `file.sha256` (case-insensitive);
-- no rows were rejected (the full count, not just the stored details).
+- no rows were rejected (`RejectedCount`, the full count, not just the stored details).
 
 Otherwise the result is `INCOMPLETE`.
 
@@ -317,8 +344,8 @@ the first of these that applies:
 2. `RECORD_COUNT_MISMATCH`
 3. `ROWS_REJECTED`
 4. `MANIFEST_DECLARES_PARTIAL`
-5. `DUPLICATE_ROWS` (the database skipped an accepted row). Database uniqueness is `(snapshot_id, external_id)`, and
-   in-file duplicates are already rejected in section 4, so this branch is defensive.
+5. `DUPLICATE_ROWS` (the database skipped an accepted row). Such rows are counted in `rows_rejected` and reported as
+   one `DUPLICATE_ORIGINAL_ALREADY_IMPORTED` entry with a `count`.
 
 The snapshot is first inserted as `UNKNOWN` / `IMPORT_IN_PROGRESS`. It is updated in the same transaction before
 commit, so that state does not normally persist.
@@ -336,7 +363,7 @@ rejected rows is `COMPLETED` with an `INCOMPLETE` snapshot.
 | `posting_states` | `postingStates`, upper-cased |
 | `declared_count` | `recordCount` |
 | `record_count` | rows actually inserted |
-| `source_system` | `sourceSystem`, truncated to 100 characters |
+| `source_system` | `sourceSystem` (at most 100 characters, validated in section 2) |
 | `original_object_id`, `manifest_object_id` | the stored files |
 
 Every import creates a **new** snapshot. Earlier ERP snapshots and documents are not changed, and documents are not
@@ -350,11 +377,11 @@ deduplicated across imports.
 
 | Field | Value |
 |---|---|
-| `status` | `COMPLETED` if there are no rejection entries, otherwise `COMPLETED_WITH_REJECTIONS`. `FAILED` for a file-level error (`error_code` set). |
+| `status` | `COMPLETED` if no row was rejected, otherwise `COMPLETED_WITH_REJECTIONS`. `FAILED` for a file-level error (`error_code` set; no snapshot, see section 4). |
 | `rows_read` | non-blank data rows read |
 | `rows_accepted` | rows inserted |
-| `rows_rejected` | number of stored rejection entries, at most 1000 (see section 9) |
-| `rejections` | JSON array of `{ "row": n, "code": "...", "column": "..." }`. Values are never included. |
+| `rows_rejected` | **all** rejected rows (not capped): `rows_read = rows_accepted + rows_rejected` |
+| `rejections` | JSON array with the details of at most the first 1000 rejected rows: `{ "row": n, "code": "...", "column": "..." }`. Values are never included. Rows skipped by the database as already imported are summarized as one `{ "row": null, "code": "DUPLICATE_ORIGINAL_ALREADY_IMPORTED", "column": null, "count": n }` entry when fewer than 1000 details are stored. |
 | `snapshot_id` | the snapshot created by this import |
 
 The stored `original_sha256` of each ERP document is the SHA-256 of the whole CSV file.
@@ -443,13 +470,14 @@ The NIPs `0000000000` and `9999999999` are deliberately fake; the importer does 
 | Upload rate | 30 requests per minute per user (fixed window) | `upload` rate-limit policy | `429` |
 | Manifest JSON depth | 8 | `ErpManifest.JsonOptions` | `MANIFEST_INVALID` |
 | Field length | 4096 characters after unquoting | `CsvLimits.MaxFieldLength` | `CSV_FIELD_TOO_LONG` |
-| Fields per record | nominal 200 (`CsvLimits.MaxColumns`). Due to how the check is placed, 201 fields are accepted and 202 are rejected. | `CsvStreamReader` | `CSV_TOO_MANY_COLUMNS` |
+| Fields per record | 200 (`CsvLimits.MaxColumns`): 200 fields are accepted, 201 are rejected | `CsvStreamReader` | `CSV_TOO_MANY_COLUMNS` |
 | Records per file | 2,000,000, counting the header and blank lines | `CsvLimits.MaxRows` | `CSV_TOO_MANY_ROWS` |
 | `externalId` | 200 characters | `ErpNeutralImporter` | `VALUE_TOO_LONG` |
 | Amount text | 40 characters after removing spaces | `DecimalText.TryParseStrict` | `INVALID_AMOUNT` |
-| Stored rejection details | 1000 | `MaxRejectedDetails` | further details are dropped |
-| Stored column lengths | `ksef_number` 64, `invoice_number` 256, `document_type` 20, NIPs 32, `source_system` 100 | `DocumentWriter`, `ProcessErpAsync` | silently truncated (the normalized JSON is not truncated) |
-| Stored amounts | `numeric(18,2)` | `0002_connect.sql` | extra decimal places are rounded by PostgreSQL |
+| Stored rejection details | 1000 | `ErpNeutralImporter.MaxRejectedDetails` | further details are dropped; `rows_rejected` still counts every rejected row |
+| `sourceSystem` | 100 characters | `ErpManifest.MaxSourceSystemLength` | `MANIFEST_INVALID` |
+| Stored column lengths | `ksef_number` 64, `invoice_number` 256, `document_type` 20, NIPs 32 | `DocumentWriter` | silently truncated in the indexed column (the normalized JSON is not truncated) |
+| Stored amounts | `numeric(18,2)`: at most 2 decimal places, absolute value at most `9999999999999999.99` | `StoredAmount` | row rejected: `AMOUNT_SCALE_EXCEEDED` / `AMOUNT_OUT_OF_RANGE` |
 
 The worker streams the CSV through a temporary file. Memory use is bounded by one record plus a batch of 1000
 documents.
@@ -459,9 +487,10 @@ documents.
 ## 9. Behaviour not specified, or worth knowing
 
 - `exportedAt` is parsed and otherwise ignored.
-- `rows_rejected` on the import job is the number of stored rejection entries. It is capped at 1000 even when more
-  rows were rejected. The coverage decision uses the full count.
+- Unknown manifest properties are ignored (a misspelt optional property is not detected).
 - No check prevents `file.delimiter` from equalling `file.decimalSeparator`.
 - `recordCount` has no sign or range check.
 - `issuerNip` and `buyerNip` are not compared with the company's NIP. Every row is attributed to the company in the
   upload URL.
+- Text columns longer than the indexed database columns (section 8) are truncated in those columns only; the
+  normalized JSON keeps the full value.

@@ -58,7 +58,8 @@ public sealed class CsvStreamReader
                 fields.Add(sb.ToString());
                 sb.Clear();
                 fieldStarted = false;
-                if (fields.Count > _limits.MaxColumns) throw new DomainException("CSV_TOO_MANY_COLUMNS", "Record exceeds the column limit.");
+                // A delimiter always starts one more field, so a record with MaxColumns fields can contain at most MaxColumns - 1 delimiters.
+                if (fields.Count >= _limits.MaxColumns) throw TooManyColumns();
                 continue;
             }
             if (c == '\r')
@@ -83,12 +84,87 @@ public sealed class CsvStreamReader
         sb.Append(c);
     }
 
+    private DomainException TooManyColumns() =>
+        new("CSV_TOO_MANY_COLUMNS", $"Record {_rows + 1} has more than {_limits.MaxColumns} fields.");
+
     private List<string> Complete(List<string> fields)
     {
+        if (fields.Count > _limits.MaxColumns) throw TooManyColumns();
         _rows++;
         if (_rows > _limits.MaxRows) throw new DomainException("CSV_TOO_MANY_ROWS", "File exceeds the row limit.");
         return fields;
     }
+}
+
+/// <summary>
+/// Strict UTF-8 text source for CSV imports. Bytes are decoded with <c>new UTF8Encoding(false, throwOnInvalidBytes: true)</c> and without
+/// byte-order-mark detection, so UTF-16/UTF-32 input (with or without a BOM) is never decoded as text. One leading UTF-8 BOM (U+FEFF) is
+/// skipped. Invalid UTF-8, including an incomplete sequence at the end of the stream, and any NUL character (U+0000, which UTF-8 text
+/// files do not contain but UTF-16/UTF-32 files without a BOM do) fail with <c>CSV_ENCODING_INVALID</c>. Callers that hash the raw
+/// bytes keep hashing them: this reader only consumes the stream it is given.
+/// </summary>
+public sealed class StrictUtf8TextReader : TextReader
+{
+    public const string ErrorCode = "CSV_ENCODING_INVALID";
+    private readonly StreamReader _inner;
+    private bool _started;
+
+    public StrictUtf8TextReader(Stream stream, int bufferSize = 65536, bool leaveOpen = true) =>
+        _inner = new StreamReader(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
+            detectEncodingFromByteOrderMarks: false, bufferSize, leaveOpen);
+
+    public override int Peek()
+    {
+        if (!_started) Start();
+        try { return _inner.Peek(); }
+        catch (DecoderFallbackException) { throw InvalidUtf8(); }
+    }
+
+    public override int Read()
+    {
+        if (!_started) Start();
+        int c;
+        try { c = _inner.Read(); }
+        catch (DecoderFallbackException) { throw InvalidUtf8(); }
+        if (c == 0) throw new DomainException(ErrorCode, "File contains a NUL character; only UTF-8 text is accepted (UTF-16 and UTF-32 are not).");
+        return c;
+    }
+
+    private void Start()
+    {
+        _started = true;
+        try
+        {
+            if (_inner.Peek() == '\uFEFF') _inner.Read();
+        }
+        catch (DecoderFallbackException) { throw InvalidUtf8(); }
+    }
+
+    private static DomainException InvalidUtf8() =>
+        new(ErrorCode, "File is not valid UTF-8; only UTF-8 text is accepted (UTF-16 and UTF-32 are not).");
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _inner.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>
+/// Amount guard for parsers that feed <c>numeric(18,2)</c> columns (documents.net_total/vat_total/gross_total,
+/// bank_transactions.amount). PostgreSQL would silently round extra decimal places and reject magnitudes above 16 integer digits
+/// with a runtime error; both are refused here at parse time instead. Trailing zeros beyond two places (1.500) are exact and allowed.
+/// </summary>
+public static class StoredAmount
+{
+    public const int Scale = 2;
+    public const decimal MaxAbsolute = 9_999_999_999_999_999.99m;
+
+    /// <summary>Returns null when <paramref name="value"/> is stored exactly, otherwise <c>SCALE_EXCEEDED</c> or <c>OUT_OF_RANGE</c>.</summary>
+    public static string? Problem(decimal value) =>
+        decimal.Round(value, Scale, MidpointRounding.ToZero) != value ? "SCALE_EXCEEDED"
+        : Math.Abs(value) > MaxAbsolute ? "OUT_OF_RANGE"
+        : null;
 }
 
 /// <summary>CSV writer that neutralizes spreadsheet formula injection in text cells (OWASP CSV injection guidance): text cells that
