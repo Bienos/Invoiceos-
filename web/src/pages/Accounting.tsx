@@ -238,7 +238,11 @@ function Exports() {
           { key: "c", header: "Utworzono", cell: (r) => dateTime(r.createdAt) },
           { key: "f", header: "Format", cell: (r) => <span className="mono">{r.format}</span> },
           { key: "n", header: "Dekretacje", className: "num", cell: (r) => integer(r.proposalCount) },
-          { key: "s", header: "Status", cell: (r) => (r.status === "CONFIRMATION_IMPORTED" ? <Tag tone="ok">Potwierdzenie zaimportowane</Tag> : r.status === "DOWNLOADED" ? <Tag tone="info">Pobrany</Tag> : <Tag tone="warn">Wygenerowany — do pobrania</Tag>) },
+          { key: "s", header: "Status", cell: (r) =>
+            r.status === "CONFIRMATION_IMPORTED" ? <Tag tone="ok">Potwierdzony w całości</Tag>
+            : r.status === "PARTIALLY_CONFIRMED" ? <Tag tone="warn">Potwierdzony częściowo</Tag>
+            : r.status === "DOWNLOADED" ? <Tag tone="info">Pobrany</Tag>
+            : <Tag tone="warn">Wygenerowany — do pobrania</Tag> },
           { key: "h", header: "SHA-256", cell: (r) => <Hash value={r.contentSha256} /> },
           { key: "d", header: "Plik", cell: (r) => <a href={`/api/o/${officeId}/c/${companyId}/postings/exports/${r.id}/download`} download>Pobierz</a> },
         ]} />

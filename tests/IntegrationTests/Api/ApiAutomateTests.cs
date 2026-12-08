@@ -139,7 +139,10 @@ public sealed class ApiAutomateTests(PostgresFixture pg)
         Assert.Equal(2, export.GetProperty("proposalCount").GetInt32());
         var file = await owner.Http.GetByteArrayAsync($"{basePath}/postings/exports/{export.GetProperty("id").GetGuid()}/download");
         Assert.Equal(export.GetProperty("contentSha256").GetString(), Hashing.Sha256Hex(file));
-        var csvLines = Encoding.UTF8.GetString(file).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var csvText = Encoding.UTF8.GetString(file);
+        Assert.EndsWith("\r\n", csvText, StringComparison.Ordinal); // RFC 4180 CRLF whatever the server OS
+        var csvLines = csvText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.All(csvLines, l => Assert.DoesNotContain('\n', l));
         Assert.Equal(1 + 6, csvLines.Length);
         Assert.All(csvLines.Skip(1), l => Assert.StartsWith("invoiceos.posting-neutral/1;", l, StringComparison.Ordinal));
         Assert.Equal("NOTHING_TO_EXPORT", ApiClient.Code(await owner.PostAsync($"{basePath}/postings/exports", null, HttpStatusCode.BadRequest)));
@@ -157,6 +160,38 @@ public sealed class ApiAutomateTests(PostgresFixture pg)
         Assert.Equal("POSTING_CONFIRMED", after[exported[0].GetProperty("id").GetGuid()].GetProperty("status").GetString());
         Assert.Equal("PK/2026/11/0001", after[exported[0].GetProperty("id").GetGuid()].GetProperty("erpReference").GetString());
         Assert.Equal("EXPORTED", after[exported[1].GetProperty("id").GetGuid()].GetProperty("status").GetString()); // never inferred
+        var exportId = export.GetProperty("id").GetGuid();
+        async Task<string> ExportStatusAsync() => (await owner.GetAsync($"{basePath}/postings/exports")).EnumerateArray()
+            .Single(e => e.GetProperty("id").GetGuid() == exportId).GetProperty("status").GetString()!;
+        Assert.Equal("PARTIALLY_CONFIRMED", await ExportStatusAsync()); // one of two proposals has an ERP outcome
+
+        // A file that is not valid UTF-8 fails as a whole before any proposal is touched.
+        var p1 = exported[1].GetProperty("id").GetGuid();
+        var h1 = exported[1].GetProperty("proposalHash").GetString();
+        var badId = await owner.UploadAsync($"{basePath}/imports", "POSTING_CONFIRMATION", "zle.csv",
+            [.. Encoding.UTF8.GetBytes($"proposal_id;proposal_hash;result;erp_reference\n{p1};{h1};POSTED;PK/"), 0xB3, .. "\n"u8.ToArray()]);
+        await host.DrainJobsAsync();
+        var bad = (await owner.GetAsync($"{basePath}/imports")).EnumerateArray().Single(i => i.GetProperty("id").GetGuid() == badId);
+        Assert.Equal("FAILED", bad.GetProperty("status").GetString());
+        Assert.Equal("CSV_ENCODING_INVALID", bad.GetProperty("errorCode").GetString());
+        Assert.Equal("EXPORTED", (await owner.GetAsync($"{basePath}/postings?mode=ACTIVE")).GetProperty("items").EnumerateArray()
+            .Single(p => p.GetProperty("id").GetGuid() == p1).GetProperty("status").GetString());
+
+        // Over-long references are rejected (not truncated) and a repeated proposal is reported; the last outcome completes the export.
+        var second = new StringBuilder("proposal_id;proposal_hash;result;erp_reference\r\n")
+            .Append($"{p1};{h1};REJECTED;\r\n")
+            .Append($"{p1};{h1};POSTED;PK/2026/11/0009\r\n")
+            .Append($"{exported[0].GetProperty("id").GetGuid()};{exported[0].GetProperty("proposalHash").GetString()};POSTED;{new string('R', 201)}\r\n");
+        var secondId = await owner.UploadAsync($"{basePath}/imports", "POSTING_CONFIRMATION", "potwierdzenie2.csv", Encoding.UTF8.GetBytes(second.ToString()));
+        await host.DrainJobsAsync();
+        var imp2 = (await owner.GetAsync($"{basePath}/imports")).EnumerateArray().Single(i => i.GetProperty("id").GetGuid() == secondId);
+        Assert.Equal(1, imp2.GetProperty("rowsAccepted").GetInt64());
+        var codes = JsonDocument.Parse(imp2.GetProperty("rejections").GetString()!).RootElement.EnumerateArray().Select(r => r.GetProperty("code").GetString()).ToHashSet();
+        Assert.Equal(new HashSet<string?> { "DUPLICATE_PROPOSAL", "ERP_REFERENCE_TOO_LONG" }, codes);
+        var final = (await owner.GetAsync($"{basePath}/postings?mode=ACTIVE")).GetProperty("items").EnumerateArray().ToDictionary(p => p.GetProperty("id").GetGuid());
+        Assert.Equal("POSTING_REJECTED", final[p1].GetProperty("status").GetString());
+        Assert.Equal("PK/2026/11/0001", final[exported[0].GetProperty("id").GetGuid()].GetProperty("erpReference").GetString());
+        Assert.Equal("CONFIRMATION_IMPORTED", await ExportStatusAsync());
     }
 
     [Fact]

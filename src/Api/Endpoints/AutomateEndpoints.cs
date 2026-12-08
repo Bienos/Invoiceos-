@@ -1,4 +1,5 @@
 using InvoiceOS.Api.Http;
+using Microsoft.AspNetCore.Mvc;
 using InvoiceOS.Application.Common;
 using InvoiceOS.Infrastructure.Features.Automate;
 
@@ -25,11 +26,12 @@ public static class AutomateEndpoints
             u.Create(officeId, s => svc.CreateDraftAsync(s, companyId, r.Accounts ?? [], "MANUAL"), ct));
         a.MapPost("/charts/csv", async (Guid officeId, Guid companyId, IFormFile file, RequestScope u, ChartService svc, CancellationToken ct) =>
         {
-            if (file.Length is 0 or > 5 * 1024 * 1024) throw AppException.Invalid("FILE_SIZE_INVALID", "Plik planu kont jest pusty lub za duży (maks. 5 MB).");
+            if (file.Length is 0 or > ChartService.MaxCsvBytes) throw AppException.Invalid("FILE_SIZE_INVALID", "Plik planu kont jest pusty lub za duży (maks. 5 MB).");
             await using var fs = file.OpenReadStream();
             var accounts = ChartService.ParseCsv(fs);
-            return await u.Create(officeId, s => svc.CreateDraftAsync(s, companyId, accounts, "CSV"), ct);
-        }).DisableAntiforgery().RequireRateLimiting("upload");
+            return await u.Create(officeId, s => svc.CreateDraftAsync(s, companyId, accounts, "IMPORT_CSV"), ct);
+        }).DisableAntiforgery() // validated by the global CSRF middleware (header token) before model binding
+          .WithMetadata(new RequestSizeLimitAttribute(ChartService.MaxCsvBytes + 64 * 1024)).RequireRateLimiting("upload");
         a.MapPost("/charts/{id:guid}/submit", (Guid officeId, Guid companyId, Guid id, ReasonRequest r, RequestScope u, ChartService svc, CancellationToken ct) =>
             u.Create(officeId, s => svc.RequestApprovalAsync(s, companyId, id, r.Reason), ct));
 

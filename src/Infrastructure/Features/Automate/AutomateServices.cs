@@ -109,6 +109,7 @@ public sealed class ApprovalService(TimeProvider time)
 public sealed class ChartService(ApprovalService approvals)
 {
     public const int MaxAccounts = 5000;
+    public const long MaxCsvBytes = 5 * 1024 * 1024;
 
     public async Task<IReadOnlyList<ChartVersionDto>> ListAsync(DbSession s, Guid companyId)
     {
@@ -142,24 +143,59 @@ public sealed class ChartService(ApprovalService approvals)
         return new ChartOfAccounts(id, accounts.ToDictionary(a => a.Code, a => new ChartAccount(a.Code, a.Name, a.Active), StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// Parses a chart-of-accounts CSV (UTF-8, ';', header with konto|code, nazwa|name and optional aktywne|active). Blank lines are skipped.
+    /// Every malformed row is reported with its line number; nothing is guessed. An empty "aktywne" cell means active.
+    /// </summary>
     public static IReadOnlyList<ChartAccountInput> ParseCsv(Stream csv)
     {
         var list = new List<ChartAccountInput>();
-        using var text = new StreamReader(csv, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        var reader = new CsvStreamReader(text, ';');
-        var header = reader.ReadRecord() ?? throw AppException.Invalid("CSV_EMPTY", "Plik jest pusty.");
-        var iCode = Array.FindIndex(header.ToArray(), h => h.Trim().Equals("code", StringComparison.OrdinalIgnoreCase) || h.Trim().Equals("konto", StringComparison.OrdinalIgnoreCase));
-        var iName = Array.FindIndex(header.ToArray(), h => h.Trim().Equals("name", StringComparison.OrdinalIgnoreCase) || h.Trim().Equals("nazwa", StringComparison.OrdinalIgnoreCase));
-        var iActive = Array.FindIndex(header.ToArray(), h => h.Trim().Equals("active", StringComparison.OrdinalIgnoreCase) || h.Trim().Equals("aktywne", StringComparison.OrdinalIgnoreCase));
-        if (iCode < 0 || iName < 0) throw AppException.Invalid("CSV_HEADER", "Wymagane kolumny: konto;nazwa[;aktywne].");
-        while (reader.ReadRecord() is { } row)
+        var issues = new List<ValidationIssue>();
+        try
         {
-            if (list.Count >= MaxAccounts) throw AppException.Invalid("CHART_TOO_LARGE", $"Plan kont może mieć maksymalnie {MaxAccounts} kont.");
-            var active = iActive < 0 || iActive >= row.Count || row[iActive].Trim() is "" or "1" or "true" or "tak" or "TAK";
-            list.Add(new ChartAccountInput(row[iCode].Trim(), iName < row.Count ? row[iName].Trim() : "", active));
+            using var text = StrictUtf8.OpenReader(csv, leaveOpen: true);
+            var reader = new CsvStreamReader(text, ';');
+            List<string>? header;
+            do header = reader.ReadRecord(); while (header is not null && StrictUtf8.IsBlank(header));
+            if (header is null) throw AppException.Invalid("CSV_EMPTY", "Plik jest pusty.");
+            var names = header.Select(h => h.Trim().ToLowerInvariant()).ToArray();
+            var iCode = Array.FindIndex(names, h => h is "code" or "konto");
+            var iName = Array.FindIndex(names, h => h is "name" or "nazwa");
+            var iActive = Array.FindIndex(names, h => h is "active" or "aktywne");
+            if (iCode < 0 || iName < 0) throw AppException.Invalid("CSV_HEADER", "Wymagane kolumny: konto;nazwa[;aktywne].");
+            var needed = Math.Max(iCode, iName) + 1;
+            var line = 1L;
+            while (reader.ReadRecord() is { } row)
+            {
+                line++;
+                if (StrictUtf8.IsBlank(row)) continue;
+                if (list.Count >= MaxAccounts) throw AppException.Invalid("CHART_TOO_LARGE", $"Plan kont może mieć maksymalnie {MaxAccounts} kont.");
+                if (row.Count < needed) { AddIssue(issues, "ROW_TOO_SHORT", line, "Wiersz ma za mało kolumn."); continue; }
+                bool active;
+                if (iActive < 0 || iActive >= row.Count) active = true;
+                else if (ParseActive(row[iActive]) is { } parsed) active = parsed;
+                else { AddIssue(issues, "ACTIVE_VALUE_INVALID", line, "Kolumna aktywne: dozwolone 1/0, tak/nie, true/false, yes/no albo puste (aktywne)."); continue; }
+                list.Add(new ChartAccountInput(row[iCode].Trim(), row[iName].Trim(), active));
+            }
         }
+        catch (DecoderFallbackException) { throw AppException.Invalid("CSV_ENCODING_INVALID", "Plik nie jest poprawnym tekstem UTF-8."); }
+        catch (DomainException e) { throw AppException.Invalid(e.Code, "Plik CSV jest nieprawidłowy: " + e.Message); }
+        if (issues.Count > 0) throw new AppException(AppErrorKind.Validation, "CHART_INVALID", "Plan kont zawiera błędy.", issues);
         return list;
     }
+
+    private static void AddIssue(List<ValidationIssue> issues, string code, long line, string message)
+    {
+        if (issues.Count < 100) issues.Add(new(code, "wiersz " + line.ToString(CultureInfo.InvariantCulture), message));
+    }
+
+    /// <summary>Explicit yes/no vocabulary only; an empty cell means active (documented default). Anything else is rejected.</summary>
+    public static bool? ParseActive(string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "" or "1" or "tak" or "true" or "yes" => true,
+        "0" or "nie" or "false" or "no" => false,
+        _ => null,
+    };
 
     public async Task<Guid> CreateDraftAsync(DbSession s, Guid companyId, IReadOnlyList<ChartAccountInput> accounts, string source)
     {
@@ -557,14 +593,21 @@ public sealed class PostingService(ObjectStorage storage, SubscriptionService su
             """, new { companyId })).ToList();
         if (rows.Count == 0) throw AppException.Invalid("NOTHING_TO_EXPORT", "Brak zatwierdzonych dekretacji do eksportu.");
         var exportId = Guid.CreateVersion7();
+        // RFC 4180 line terminator (CRLF) regardless of the server OS, so the file bytes and their SHA-256 are reproducible.
         var sb = new StringBuilder();
-        sb.AppendLine("format;export_id;proposal_id;proposal_hash;document_id;ksef_number;invoice_number;issue_date;line_no;account;side;amount;currency");
+        sb.Append("format;export_id;proposal_id;proposal_hash;document_id;ksef_number;invoice_number;issue_date;line_no;account;side;amount;currency").Append("\r\n");
         foreach (var r in rows)
         {
             var lines = JsonSerializer.Deserialize<List<PostingLine>>(r.Lines, DbSession.Json)!;
             for (var i = 0; i < lines.Count; i++)
-                sb.AppendLine(CultureInfo.InvariantCulture, $"{ExportFormat};{exportId};{r.Id};{r.Hash};{r.DocumentId};{MonthEndService.Csv(r.Ksef)};{MonthEndService.Csv(r.Number)};" +
-                    $"{r.Date:yyyy-MM-dd};{i + 1};{lines[i].Account};{lines[i].Side};{DecimalText.Format2(lines[i].Amount)};{r.Currency}");
+            {
+                // Amounts come from source totals stored at scale 2. The file states amounts at scale 2, so a value with more
+                // decimals would be rounded: refuse to export instead of changing the approved amount.
+                if (decimal.Round(lines[i].Amount, 2) != lines[i].Amount)
+                    throw AppException.Invalid("EXPORT_AMOUNT_SCALE", "Dekretacja zawiera kwotę z więcej niż 2 miejscami po przecinku; eksport wstrzymany.");
+                sb.Append(CultureInfo.InvariantCulture, $"{ExportFormat};{exportId};{r.Id};{r.Hash};{r.DocumentId};{MonthEndService.Csv(r.Ksef)};{MonthEndService.Csv(r.Number)};" +
+                    $"{r.Date:yyyy-MM-dd};{i + 1};{lines[i].Account};{lines[i].Side};{DecimalText.Format2(lines[i].Amount)};{r.Currency}").Append("\r\n");
+            }
         }
         var bytes = Encoding.UTF8.GetBytes(sb.ToString());
         var obj = await storage.PutBytesAsync(s, companyId, "EXPORT", "text/csv; charset=utf-8", bytes);
@@ -600,6 +643,8 @@ public sealed class PostingService(ObjectStorage storage, SubscriptionService su
 
     /// <summary>Worker: imports the ERP's posting confirmation file (proposal_id;proposal_hash;result;erp_reference). Only rows that refer to an
     /// exported proposal with the identical hash are applied; posted status is never inferred.</summary>
+    public const int MaxConfirmationRows = 200_000;
+
     public async Task ProcessConfirmationAsync(DbSession s, ClaimedJob job, Guid importId)
     {
         var companyId = job.CompanyId!.Value;
@@ -608,39 +653,79 @@ public sealed class PostingService(ObjectStorage storage, SubscriptionService su
             "SELECT status, file_object_id FROM app.import_jobs WHERE company_id = @companyId AND id = @importId", new { companyId, importId });
         if (imp.Status is "COMPLETED" or "COMPLETED_WITH_REJECTIONS" or "FAILED") return;
         var bytes = await storage.ReadBytesAsync(s, companyId, imp.FileObjectId);
-        using var text = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        var reader = new CsvStreamReader(text, ';');
-        var header = reader.ReadRecord()?.Select(h => h.Trim().ToLowerInvariant()).ToArray();
-        if (header is null || !header.Contains("proposal_id") || !header.Contains("proposal_hash") || !header.Contains("result"))
+
+        // Phase 1: read and validate the whole file. A file-level defect (encoding, CSV syntax, header, size) fails the
+        // import before any proposal is touched, so a broken file never leaves a partial confirmation behind.
+        var rows = new List<(long Row, Guid ProposalId, string Hash, string Result, string ErpRef)>();
+        var rejections = new List<object>();
+        long read = 0;
+        try
         {
-            await DocumentImportProcessor.FailAsync(s, companyId, importId, "CONFIRMATION_HEADER_INVALID");
+            using var text = StrictUtf8.OpenReader(new MemoryStream(bytes));
+            var reader = new CsvStreamReader(text, ';');
+            List<string>? first;
+            do first = reader.ReadRecord(); while (first is not null && StrictUtf8.IsBlank(first));
+            var header = first?.Select(h => h.Trim().ToLowerInvariant()).ToArray();
+            if (header is null || !header.Contains("proposal_id") || !header.Contains("proposal_hash") || !header.Contains("result"))
+            {
+                await DocumentImportProcessor.FailAsync(s, companyId, importId, "CONFIRMATION_HEADER_INVALID");
+                return;
+            }
+            int iId = Array.IndexOf(header, "proposal_id"), iHash = Array.IndexOf(header, "proposal_hash"), iRes = Array.IndexOf(header, "result"), iRef = Array.IndexOf(header, "erp_reference");
+            var seen = new HashSet<Guid>();
+            var line = 1L;
+            while (reader.ReadRecord() is { } row)
+            {
+                line++;
+                if (StrictUtf8.IsBlank(row)) continue;
+                if (++read > MaxConfirmationRows)
+                {
+                    await DocumentImportProcessor.FailAsync(s, companyId, importId, "TOO_MANY_ROWS");
+                    return;
+                }
+                string Cell(int i) => i >= 0 && i < row.Count ? row[i].Trim() : "";
+                if (!Guid.TryParse(Cell(iId), out var pid)) { rejections.Add(new { row = line, code = "PROPOSAL_ID_INVALID", column = "proposal_id" }); continue; }
+                var result = Cell(iRes).ToUpperInvariant();
+                if (result is not ("POSTED" or "REJECTED")) { rejections.Add(new { row = line, code = "RESULT_INVALID", column = "result" }); continue; }
+                var erpRef = Cell(iRef);
+                if (erpRef.Length > 200) { rejections.Add(new { row = line, code = "ERP_REFERENCE_TOO_LONG", column = "erp_reference" }); continue; }
+                if (!seen.Add(pid)) { rejections.Add(new { row = line, code = "DUPLICATE_PROPOSAL", column = "proposal_id" }); continue; }
+                rows.Add((line, pid, Cell(iHash), result, erpRef));
+            }
+        }
+        catch (DecoderFallbackException)
+        {
+            await DocumentImportProcessor.FailAsync(s, companyId, importId, "CSV_ENCODING_INVALID");
             return;
         }
-        int iId = Array.IndexOf(header, "proposal_id"), iHash = Array.IndexOf(header, "proposal_hash"), iRes = Array.IndexOf(header, "result"), iRef = Array.IndexOf(header, "erp_reference");
-        var rejections = new List<object>();
-        long read = 0, accepted = 0;
-        var exports = new HashSet<Guid>();
-        while (reader.ReadRecord() is { } row)
+        catch (DomainException e)
         {
-            read++;
-            if (read > 200_000) { rejections.Add(new { row = read, code = "TOO_MANY_ROWS", column = (string?)null }); break; }
-            string Cell(int i) => i >= 0 && i < row.Count ? row[i].Trim() : "";
-            if (!Guid.TryParse(Cell(iId), out var pid)) { rejections.Add(new { row = read, code = "PROPOSAL_ID_INVALID", column = "proposal_id" }); continue; }
-            var result = Cell(iRes).ToUpperInvariant();
-            if (result is not ("POSTED" or "REJECTED")) { rejections.Add(new { row = read, code = "RESULT_INVALID", column = "result" }); continue; }
-            var erpRef = Cell(iRef);
-            if (erpRef.Length > 200) erpRef = erpRef[..200];
+            await DocumentImportProcessor.FailAsync(s, companyId, importId, e.Code);
+            return;
+        }
+
+        // Phase 2: apply rows that refer to an exported proposal with the identical hash. Posted status is never inferred.
+        long accepted = 0;
+        var exports = new HashSet<Guid>();
+        foreach (var r in rows)
+        {
             var export = await s.ExecuteScalarAsync<Guid?>("""
                 UPDATE app.posting_proposals SET status = @st, erp_reference = NULLIF(@erpRef, ''), confirmed_at = now(), confirmation_import_id = @importId
                 WHERE company_id = @companyId AND id = @pid AND status = 'EXPORTED' AND proposal_hash = @hash RETURNING export_id
-                """, new { companyId, pid, hash = Cell(iHash), st = result == "POSTED" ? "POSTING_CONFIRMED" : "POSTING_REJECTED", erpRef, importId });
-            if (export is null) { rejections.Add(new { row = read, code = "PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH", column = "proposal_id" }); continue; }
+                """, new { companyId, pid = r.ProposalId, hash = r.Hash, st = r.Result == "POSTED" ? "POSTING_CONFIRMED" : "POSTING_REJECTED", erpRef = r.ErpRef, importId });
+            if (export is null) { rejections.Add(new { row = r.Row, code = "PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH", column = "proposal_id" }); continue; }
             exports.Add(export.Value);
             accepted++;
         }
+        // An export is CONFIRMATION_IMPORTED only when every proposal in it has an ERP outcome; otherwise PARTIALLY_CONFIRMED.
         if (exports.Count > 0)
-            await s.ExecuteAsync("UPDATE app.erp_exports SET status = 'CONFIRMATION_IMPORTED', confirmation_import_id = @importId WHERE company_id = @companyId AND id = ANY(@ids)",
-                new { companyId, importId, ids = exports.ToArray() });
+            await s.ExecuteAsync("""
+                UPDATE app.erp_exports e SET confirmation_import_id = @importId,
+                       status = CASE WHEN EXISTS (SELECT 1 FROM app.posting_proposals p
+                                                  WHERE p.tenant_id = e.tenant_id AND p.company_id = e.company_id AND p.export_id = e.id AND p.status = 'EXPORTED')
+                                     THEN 'PARTIALLY_CONFIRMED' ELSE 'CONFIRMATION_IMPORTED' END
+                WHERE e.company_id = @companyId AND e.id = ANY(@ids)
+                """, new { companyId, importId, ids = exports.ToArray() });
         await DocumentImportProcessor.FinishAsync(s, companyId, importId, null, read, accepted, rejections.Take(1000).ToList());
         await s.AuditAsync("posting.confirmation_imported", "import", importId.ToString(), companyId, new { accepted, rejected = rejections.Count });
     }

@@ -683,19 +683,19 @@ public sealed class MonthEndService(ObjectStorage storage, TimeProvider time)
 
         var csv = new StringBuilder();
         csv.Append((char)0xFEFF);
-        csv.AppendLine("sekcja;kod;status;opis;liczba");
-        csv.AppendLine(CultureInfo.InvariantCulture, $"podsumowanie;READINESS;{r.Readiness};{Csv("Gotowość zamknięcia okresu " + period)};");
-        foreach (var c in r.Checks) csv.AppendLine(CultureInfo.InvariantCulture, $"kontrola;{c.Code};{c.Status};{Csv(c.Detail)};{c.Count}");
+        csv.Append("sekcja;kod;status;opis;liczba").Append("\r\n");
+        csv.Append(CultureInfo.InvariantCulture, $"podsumowanie;READINESS;{r.Readiness};{Csv("Gotowość zamknięcia okresu " + period)};").Append("\r\n");
+        foreach (var c in r.Checks) csv.Append(CultureInfo.InvariantCulture, $"kontrola;{c.Code};{c.Status};{Csv(c.Detail)};{c.Count}").Append("\r\n");
         var findings = await s.QueryAsync<(string Code, string Severity, string Status, string Reason, decimal? Delta, string? Currency, Guid Id)>("""
             SELECT code, severity, review_status, reason_code, amount_delta, currency, id FROM app.findings
             WHERE company_id = @companyId AND (period_from IS NULL OR period_from <= @to) AND (period_to IS NULL OR period_to >= @from)
               AND review_status <> 'OBSOLETE' AND code NOT IN ('MATCHED_EXACT','MATCHED_COMPOSITE')
             ORDER BY CASE severity WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END, code, id
             """, new { companyId, from, to });
-        csv.AppendLine("rozbieznosc;kod;waga;status;powod;roznica;waluta;id");
+        csv.Append("rozbieznosc;kod;waga;status;powod;roznica;waluta;id").Append("\r\n");
         foreach (var f in findings)
-            csv.AppendLine(CultureInfo.InvariantCulture, $"rozbieznosc;{f.Code};{f.Severity};{f.Status};{f.Reason};{(f.Delta is { } d ? DecimalText.Format2(d) : "")};{f.Currency};{f.Id}");
-        csv.AppendLine(CultureInfo.InvariantCulture, $"integralnosc;SHA256_STANU_GOTOWOSCI;;{snapshotHash};");
+            csv.Append(CultureInfo.InvariantCulture, $"rozbieznosc;{f.Code};{f.Severity};{f.Status};{f.Reason};{(f.Delta is { } d ? DecimalText.Format2(d) : "")};{f.Currency};{f.Id}").Append("\r\n");
+        csv.Append(CultureInfo.InvariantCulture, $"integralnosc;SHA256_STANU_GOTOWOSCI;;{snapshotHash};").Append("\r\n");
 
         // report_hash is the SHA-256 of the exact bytes the user downloads, so the file can be verified independently.
         var bytes = Encoding.UTF8.GetBytes(csv.ToString());
@@ -738,10 +738,6 @@ public sealed class MonthEndService(ObjectStorage storage, TimeProvider time)
     private static string Map(CoverageStatus c) => c switch { CoverageStatus.Complete => "OK", CoverageStatus.Unknown => "UNKNOWN", _ => "BLOCKER" };
 
     /// <summary>CSV cell for semicolon-separated Polish Excel; neutralizes formula injection.</summary>
-    public static string Csv(string? v)
-    {
-        if (string.IsNullOrEmpty(v)) return "";
-        if (v[0] is '=' or '+' or '-' or '@' or '\t' or '\r') v = "'" + v;
-        return v.Contains(';') || v.Contains('"') || v.Contains('\n') ? "\"" + v.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"" : v;
-    }
+    /// <summary>One CSV cell rule for every export (formula neutralisation + RFC 4180 quoting, CR included).</summary>
+    public static string Csv(string? v) => Platform.Csv.Cell(v);
 }

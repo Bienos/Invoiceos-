@@ -763,7 +763,8 @@ public sealed class RecurringService(InvoiceService invoices, TimeProvider time)
 }
 
 /// <summary>Worker: order CSV → draft invoices (one per order id). Format: order_id;customer_ref;issue_date;sale_date;description;unit;quantity;
-/// unit_net_price;vat_rate;currency (UTF-8, semicolon, decimal comma or dot). customer_ref matches customer external_ref or NIP. Drafts only.</summary>
+/// unit_net_price;vat_rate;currency (strict UTF-8, semicolon, decimal comma or dot). customer_ref matches customer external_ref or NIP. Drafts only;
+/// an order with any rejected line, inconsistent header values or an unknown customer produces no draft.</summary>
 public sealed class OrderImportProcessor(ObjectStorage storage, InvoiceService invoices)
 {
     public const int MaxOrders = 5000;
@@ -779,42 +780,71 @@ public sealed class OrderImportProcessor(ObjectStorage storage, InvoiceService i
         if (series is null) { await DocumentImportProcessor.FailAsync(s, companyId, importId, "SERIES_REQUIRED"); return; }
 
         var bytes = await storage.ReadBytesAsync(s, companyId, imp.FileObjectId);
-        using var text = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        var reader = new CsvStreamReader(text, ';');
-        var header = reader.ReadRecord()?.Select(h => h.Trim().ToLowerInvariant()).ToArray();
-        string[] required = ["order_id", "customer_ref", "issue_date", "sale_date", "description", "unit", "quantity", "unit_net_price", "vat_rate", "currency"];
-        if (header is null || required.Any(r => !header.Contains(r))) { await DocumentImportProcessor.FailAsync(s, companyId, importId, "ORDER_HEADER_INVALID"); return; }
-        int Ix(string n) => Array.IndexOf(header, n);
         var rejections = new List<object>();
         var orders = new Dictionary<string, (string Customer, DateOnly Issue, DateOnly Sale, string Currency, List<InvoiceLineInput> Lines, long FirstRow)>(StringComparer.Ordinal);
-        long rowNo = 1;
-        while (reader.ReadRecord() is { } row)
+        // Orders with at least one rejected line produce no draft: a draft built from the remaining lines would be an invoice nobody ordered.
+        var incomplete = new HashSet<string>(StringComparer.Ordinal);
+        long read = 0;
+        try
         {
-            rowNo++;
-            string C(string n) => Ix(n) < row.Count ? row[Ix(n)].Trim() : "";
-            var orderId = C("order_id");
-            if (orderId.Length is 0 or > 100) { rejections.Add(new { row = rowNo, code = "ORDER_ID_INVALID", column = "order_id" }); continue; }
-            if (!DateOnly.TryParseExact(C("issue_date"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var issue)) { rejections.Add(new { row = rowNo, code = "DATE_INVALID", column = "issue_date" }); continue; }
-            if (!DateOnly.TryParseExact(C("sale_date"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var sale)) { rejections.Add(new { row = rowNo, code = "DATE_INVALID", column = "sale_date" }); continue; }
-            if (!DecimalText.TryParseStrict(C("quantity").Replace(',', '.'), out var qty) || qty <= 0) { rejections.Add(new { row = rowNo, code = "QUANTITY_INVALID", column = "quantity" }); continue; }
-            if (!DecimalText.TryParseStrict(C("unit_net_price").Replace(',', '.'), out var price) || price < 0) { rejections.Add(new { row = rowNo, code = "PRICE_INVALID", column = "unit_net_price" }); continue; }
-            var rate = C("vat_rate");
-            if (!TaxRuleSet.Current.Rates.TryGetValue(rate, out var tr) || !tr.SupportedForIssuance) { rejections.Add(new { row = rowNo, code = "VAT_RATE_UNSUPPORTED", column = "vat_rate" }); continue; }
-            var desc = C("description");
-            if (desc.Length is 0 or > 512) { rejections.Add(new { row = rowNo, code = "DESCRIPTION_INVALID", column = "description" }); continue; }
-            var line = new InvoiceLineInput(desc, C("unit") is { Length: > 0 and <= 20 } u ? u : "szt.", qty, price, rate);
-            if (!orders.TryGetValue(orderId, out var o))
+            using var text = StrictUtf8.OpenReader(new MemoryStream(bytes));
+            var reader = new CsvStreamReader(text, ';');
+            List<string>? first;
+            do first = reader.ReadRecord(); while (first is not null && StrictUtf8.IsBlank(first));
+            var header = first?.Select(h => h.Trim().ToLowerInvariant()).ToArray();
+            string[] required = ["order_id", "customer_ref", "issue_date", "sale_date", "description", "unit", "quantity", "unit_net_price", "vat_rate", "currency"];
+            if (header is null || required.Any(r => !header.Contains(r))) { await DocumentImportProcessor.FailAsync(s, companyId, importId, "ORDER_HEADER_INVALID"); return; }
+            int Ix(string n) => Array.IndexOf(header, n);
+            long rowNo = 1;
+            while (reader.ReadRecord() is { } row)
             {
-                if (orders.Count >= MaxOrders) { rejections.Add(new { row = rowNo, code = "TOO_MANY_ORDERS", column = (string?)null }); break; }
-                orders[orderId] = (C("customer_ref"), issue, sale, C("currency").ToUpperInvariant(), [line], rowNo);
-            }
-            else
-            {
-                if (o.Issue != issue || o.Customer != C("customer_ref") || !string.Equals(o.Currency, C("currency"), StringComparison.OrdinalIgnoreCase))
-                { rejections.Add(new { row = rowNo, code = "ORDER_HEADER_INCONSISTENT", column = "order_id" }); continue; }
-                o.Lines.Add(line);
+                rowNo++;
+                if (StrictUtf8.IsBlank(row)) continue;
+                read++;
+                string C(string n) => Ix(n) < row.Count ? row[Ix(n)].Trim() : "";
+                var orderId = C("order_id");
+                if (orderId.Length is 0 or > 100) { rejections.Add(new { row = rowNo, code = "ORDER_ID_INVALID", column = "order_id" }); continue; }
+                void Reject(string code, string? column)
+                {
+                    rejections.Add(new { row = rowNo, code, column });
+                    incomplete.Add(orderId);
+                }
+                if (!DateOnly.TryParseExact(C("issue_date"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var issue)) { Reject("DATE_INVALID", "issue_date"); continue; }
+                if (!DateOnly.TryParseExact(C("sale_date"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var sale)) { Reject("DATE_INVALID", "sale_date"); continue; }
+                if (!DecimalText.TryParseStrict(C("quantity").Replace(',', '.'), out var qty) || qty <= 0) { Reject("QUANTITY_INVALID", "quantity"); continue; }
+                if (!DecimalText.TryParseStrict(C("unit_net_price").Replace(',', '.'), out var price) || price < 0) { Reject("PRICE_INVALID", "unit_net_price"); continue; }
+                var rate = C("vat_rate");
+                if (!TaxRuleSet.Current.Rates.TryGetValue(rate, out var tr) || !tr.SupportedForIssuance) { Reject("VAT_RATE_UNSUPPORTED", "vat_rate"); continue; }
+                var desc = C("description");
+                if (desc.Length is 0 or > 512) { Reject("DESCRIPTION_INVALID", "description"); continue; }
+                var unit = C("unit");
+                if (unit.Length is 0 or > 20) { Reject("UNIT_INVALID", "unit"); continue; }
+                var line = new InvoiceLineInput(desc, unit, qty, price, rate);
+                if (!orders.TryGetValue(orderId, out var o))
+                {
+                    if (orders.Count >= MaxOrders) { await DocumentImportProcessor.FailAsync(s, companyId, importId, "TOO_MANY_ORDERS"); return; }
+                    orders[orderId] = (C("customer_ref"), issue, sale, C("currency").ToUpperInvariant(), [line], rowNo);
+                }
+                else
+                {
+                    if (o.Issue != issue || o.Sale != sale || o.Customer != C("customer_ref") || !string.Equals(o.Currency, C("currency"), StringComparison.OrdinalIgnoreCase))
+                    { Reject("ORDER_HEADER_INCONSISTENT", "order_id"); continue; }
+                    o.Lines.Add(line);
+                }
             }
         }
+        catch (DecoderFallbackException)
+        {
+            await DocumentImportProcessor.FailAsync(s, companyId, importId, "CSV_ENCODING_INVALID");
+            return;
+        }
+        catch (DomainException e)
+        {
+            await DocumentImportProcessor.FailAsync(s, companyId, importId, e.Code);
+            return;
+        }
+        foreach (var orderId in incomplete)
+            if (orders.Remove(orderId, out var dropped)) rejections.Add(new { row = dropped.FirstRow, code = "ORDER_HAS_REJECTED_LINES", column = "order_id" });
         long accepted = 0;
         foreach (var (orderId, o) in orders)
         {
@@ -833,7 +863,7 @@ public sealed class OrderImportProcessor(ObjectStorage storage, InvoiceService i
                 rejections.Add(new { row = o.FirstRow, code = ex.Code, column = (string?)null });
             }
         }
-        await DocumentImportProcessor.FinishAsync(s, companyId, importId, null, rowNo - 1, accepted, rejections.Take(1000).ToList());
+        await DocumentImportProcessor.FinishAsync(s, companyId, importId, null, read, accepted, rejections.Take(1000).ToList());
         await s.AuditAsync("orders.imported", "import", importId.ToString(), companyId, new { orders = orders.Count, accepted });
     }
 }

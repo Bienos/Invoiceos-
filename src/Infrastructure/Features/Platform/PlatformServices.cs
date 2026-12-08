@@ -74,7 +74,7 @@ public sealed class AuditService(TimeProvider time)
             SELECT a.seq, a.at, a.actor_user_id, NULL::text AS actor_name, a.actor_kind, a.company_id, a.action, a.object_type, a.object_id, a.details::text AS details
             FROM app.audit_log a WHERE a.tenant_id = app.tenant_id() AND a.at >= @from AND a.at < @to ORDER BY a.seq
             """, new { from, to });
-        await using var w = new StreamWriter(output, new UTF8Encoding(true), leaveOpen: true);
+        await using var w = new StreamWriter(output, new UTF8Encoding(true), leaveOpen: true) { NewLine = "\r\n" };
         await w.WriteLineAsync("seq;at_utc;actor_user_id;actor_kind;company_id;action;object_type;object_id;details");
         var n = 0;
         foreach (var r in rows)
@@ -196,7 +196,7 @@ public sealed class DataExportService(ObjectStorage storage, TimeProvider time)
 
     private static async Task<long> WriteDocumentsCsvAsync(DbSession s, Guid companyId, DateOnly? from, DateOnly? to, Stream output)
     {
-        await using var w = new StreamWriter(output, new UTF8Encoding(true), 65536, leaveOpen: true);
+        await using var w = new StreamWriter(output, new UTF8Encoding(true), 65536, leaveOpen: true) { NewLine = "\r\n" };
         await w.WriteLineAsync("document_id;source;ksef_number;invoice_number;document_type;direction;issuer_nip;issuer_name;buyer_nip;buyer_name;issue_date;currency;net_total;vat_total;gross_total;gross_status;posting_state;original_sha256;ingested_at_utc");
         long n = 0;
         Guid? after = null;
@@ -225,7 +225,7 @@ public sealed class DataExportService(ObjectStorage storage, TimeProvider time)
 
     private static async Task<long> WriteFindingsCsvAsync(DbSession s, Guid companyId, Stream output)
     {
-        await using var w = new StreamWriter(output, new UTF8Encoding(true), 65536, leaveOpen: true);
+        await using var w = new StreamWriter(output, new UTF8Encoding(true), 65536, leaveOpen: true) { NewLine = "\r\n" };
         await w.WriteLineAsync("finding_id;module;code;severity;match_status;comparison_status;posting_status;coverage_status;review_status;reason_code;period_from;period_to;amount_delta;currency;resolution_code;updated_at_utc");
         var rows = await s.QueryAsync<(Guid Id, string Module, string Code, string Severity, string Match, string Comparison, string Posting, string Coverage, string Review,
             string Reason, DateOnly? PFrom, DateOnly? PTo, decimal? Delta, string? Currency, string? Resolution, DateTimeOffset UpdatedAt)>("""
