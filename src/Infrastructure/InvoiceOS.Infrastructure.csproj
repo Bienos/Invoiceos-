@@ -2,6 +2,7 @@
   <PropertyGroup><RootNamespace>InvoiceOS.Infrastructure</RootNamespace></PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Application/InvoiceOS.Application.csproj" />
+    <ProjectReference Include="../KsefContracts/InvoiceOS.KsefContracts.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" />

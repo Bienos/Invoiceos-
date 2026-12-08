@@ -48,7 +48,7 @@ public sealed class DocumentService(ObjectStorage storage)
             SELECT d.id, d.source, d.ksef_number, d.invoice_number, d.document_type, d.direction, d.issuer_nip, d.issuer_name, d.buyer_nip, d.buyer_name,
                    d.issue_date, d.currency, d.gross_total, d.gross_status, d.posting_state, d.out_of_ksef_scope, d.is_demo, d.ingested_at,
                    (SELECT count(*)::int FROM app.findings f WHERE f.tenant_id = d.tenant_id AND f.company_id = d.company_id
-                      AND f.review_status IN ('OPEN','IN_REVIEW','REOPENED') AND (d.id::text = ANY(f.ksef_record_ids) OR d.id::text = ANY(f.erp_record_ids))) AS open_findings
+                      AND f.review_status IN ('OPEN','IN_REVIEW','REOPENED') AND (f.ksef_record_ids @> ARRAY[d.id::text] OR f.erp_record_ids @> ARRAY[d.id::text])) AS open_findings
             FROM app.documents d
             WHERE d.tenant_id = app.tenant_id() AND d.company_id = @companyId
               AND (@source::text IS NULL OR d.source = @source)
@@ -90,7 +90,7 @@ public sealed class DocumentService(ObjectStorage storage)
         var idText = id.ToString();
         var findings = (await s.QueryAsync<RelatedFinding>("""
             SELECT id, code, severity, review_status, reason_code FROM app.findings
-            WHERE company_id = @companyId AND (@idText = ANY(ksef_record_ids) OR @idText = ANY(erp_record_ids)) ORDER BY updated_at DESC LIMIT 50
+            WHERE company_id = @companyId AND (ksef_record_ids @> ARRAY[@idText] OR erp_record_ids @> ARRAY[@idText]) ORDER BY updated_at DESC LIMIT 50
             """, new { companyId, idText })).ToList();
         var payments = (await s.QueryAsync<RelatedPayment>("""
             SELECT l.id AS link_id, l.transaction_id, t.booking_date, l.allocated_amount, t.currency, l.status FROM app.payment_links l
