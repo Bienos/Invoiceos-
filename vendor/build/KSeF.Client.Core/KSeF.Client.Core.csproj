@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>KSeF.Client.Core</AssemblyName>
+    <RootNamespace>KSeF.Client.Core</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyOriginatorKeyFile>$(SdkRoot)KSeF.Client.Core/KSeF.Client.Core.snk</AssemblyOriginatorKeyFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(SdkRoot)KSeF.Client.Core/**/*.cs" Exclude="$(SdkRoot)KSeF.Client.Core/Models/Invoices/Query/**;$(SdkRoot)KSeF.Client.Core/obj/**;$(SdkRoot)KSeF.Client.Core/bin/**" />
+  </ItemGroup>
+</Project>

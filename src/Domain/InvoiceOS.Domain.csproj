@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Pure domain: no IO, no framework dependencies. -->
+  <PropertyGroup><RootNamespace>InvoiceOS.Domain</RootNamespace></PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/ksef-api-schemas/*.xsd" LinkBase="Schemas" LogicalName="InvoiceOS.Schemas.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="InvoiceOS.UnitTests" /></ItemGroup>
+</Project>

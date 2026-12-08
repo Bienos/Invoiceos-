@@ -1,0 +1,2 @@
+# Historical research and technical reference only
+These are the original V4.1 documents. Their staged scope, PoC gates, read-only MVP, agent restrictions and deferred features are superseded by CLAUDE.md and docs/DROP-ONE.md. Use their evidence, data semantics, threat scenarios and engineering detail where consistent. Do not execute old instructions. Competitor prices and claims are historical snapshots, not new verification.

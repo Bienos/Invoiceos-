@@ -1,0 +1,19 @@
+<Project>
+  <!-- Wrapper projects that compile the pinned official MF KSeF SDK (CIRFMF/ksef-client-csharp, see vendor/VENDORED.md)
+       for net10.0 only. Upstream sources are compiled unmodified; upstream analyzer warnings are not ours to fix. -->
+  <PropertyGroup>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CS8619;CS8620;CS0618;NU1903;NU1902</NoWarn>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <SdkRoot>$(MSBuildThisFileDirectory)../ksef-client-csharp/</SdkRoot>
+    <SignAssembly>true</SignAssembly>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <Import Project="$(MSBuildThisFileDirectory)../../Directory.Packages.props" Condition="false" />
+</Project>

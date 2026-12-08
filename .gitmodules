@@ -1,0 +1,3 @@
+[submodule "vendor/ksef-client-csharp"]
+	path = vendor/ksef-client-csharp
+	url = https://github.com/CIRFMF/ksef-client-csharp

@@ -1,0 +1,12 @@
+{
+  "synthetic": true,
+  "note": "Neutral domain fixture, not FA(3) XML, not real KSeF numbers or NIPs. Values are decimal strings.",
+  "cases": [
+    {"id":"exact","company":"demo-a","ksef":[{"ref":"TEST-001","currency":"PLN","gross":"123.00"}],"erp":[{"ref":"TEST-001","currency":"PLN","gross":"123.00"}],"coverage":"complete","expected":"MATCHED_EXACT"},
+    {"id":"missing","company":"demo-a","ksef":[{"ref":"TEST-002","currency":"PLN","gross":"100.00"}],"erp":[],"coverage":"complete","expected":"MISSING_IN_ERP"},
+    {"id":"partial","company":"demo-a","ksef":[{"ref":"TEST-002","currency":"PLN","gross":"100.00"}],"erp":[],"coverage":"incomplete","expected":"COVERAGE_INCOMPLETE"},
+    {"id":"mismatch","company":"demo-b","ksef":[{"ref":"TEST-003","currency":"PLN","gross":"99.99"}],"erp":[{"ref":"TEST-003","currency":"PLN","gross":"100.00"}],"coverage":"complete","expected":"AMOUNT_MISMATCH"},
+    {"id":"currency","company":"demo-b","ksef":[{"ref":"TEST-004","currency":"EUR","gross":"50.00"}],"erp":[{"ref":"TEST-004","currency":"PLN","gross":"50.00"}],"coverage":"complete","expected":"CURRENCY_MISMATCH"},
+    {"id":"negative-correction","company":"demo-b","ksef":[{"ref":"TEST-005","currency":"PLN","gross":"-12.30"}],"erp":[{"ref":"TEST-005","currency":"PLN","gross":"-12.30"}],"coverage":"complete","expected":"MATCHED_EXACT"}
+  ]
+}

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><RootNamespace>InvoiceOS.Infrastructure</RootNamespace></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Application/InvoiceOS.Application.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Dapper" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Database/Migrations/*.sql" LogicalName="InvoiceOS.Migrations.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="InvoiceOS.IntegrationTests" /></ItemGroup>
+</Project>

@@ -1,0 +1,20 @@
+# Disposable local synthetic data only. Do not use in production.
+services:
+  postgres:
+    image: postgres:17-alpine # dev-only tag; pin reviewed digest before shared CI or release
+    environment:
+      POSTGRES_DB: invoiceos_dev
+      POSTGRES_USER: invoiceos_dev_bootstrap
+      POSTGRES_PASSWORD: synthetic-local-only-not-a-secret
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - invoiceos_synthetic_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U invoiceos_dev_bootstrap -d invoiceos_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: "no"
+volumes:
+  invoiceos_synthetic_pg:

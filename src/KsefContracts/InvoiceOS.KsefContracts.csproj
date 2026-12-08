@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Internal wire contracts between Worker and the KSeF read/write gateways. No SDK types leak across. -->
+  <PropertyGroup><RootNamespace>InvoiceOS.KsefContracts</RootNamespace></PropertyGroup>
+</Project>

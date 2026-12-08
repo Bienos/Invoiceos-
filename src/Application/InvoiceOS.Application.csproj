@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><RootNamespace>InvoiceOS.Application</RootNamespace></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Domain/InvoiceOS.Domain.csproj" />
+    <ProjectReference Include="../KsefContracts/InvoiceOS.KsefContracts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+  </ItemGroup>
+</Project>
