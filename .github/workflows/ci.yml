@@ -1,0 +1,184 @@
+# InvoiceOS continuous integration. Every third-party action is pinned to a full commit SHA (tag in the comment, resolved
+# with `git ls-remote` on 2026-12-08); update SHAs deliberately. No secrets are used: CI runs on synthetic fixtures only,
+# never deploys and never calls KSeF, payment providers or ERP systems.
+name: ci
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  CI: "true" # turns on NuGet RestoreLockedMode (Directory.Build.props)
+
+jobs:
+  dotnet:
+    name: .NET build, unit and integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+        env:
+          POSTGRES_PASSWORD: synthetic-ci-only
+        ports: ["55499:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      INVOICEOS_TEST_PG_ADMIN: "Host=127.0.0.1;Port=55499;Username=postgres;Password=synthetic-ci-only;Database=postgres"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Restore (locked)
+        run: dotnet restore InvoiceOS.sln
+      - name: Build (warnings are errors)
+        run: dotnet build InvoiceOS.sln --no-restore -c Release
+      - name: Unit tests
+        working-directory: tests/UnitTests
+        run: dotnet run --no-build -c Release
+      - name: Integration tests (real PostgreSQL, RLS, migrations, API over HTTP)
+        working-directory: tests/IntegrationTests
+        run: dotnet run --no-build -c Release
+      - name: Vulnerable NuGet packages
+        run: |
+          dotnet list InvoiceOS.sln package --vulnerable --include-transitive 2>&1 | tee nuget-vulnerable.txt
+          if grep -q "has the following vulnerable packages" nuget-vulnerable.txt; then echo "::error::vulnerable NuGet packages"; exit 1; fi
+
+  web:
+    name: Web typecheck, lint, tests, API contract, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5" # same as the pinned build image
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - name: Generated API types match contracts/openapi.v1.json
+        run: npm run check:api
+      - run: npm run build
+      - name: npm audit (production dependencies)
+        run: npm audit --omit=dev --audit-level=high
+
+  security:
+    name: Secret, vulnerability and IaC scan; SBOM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy filesystem scan (dependencies, secrets, Dockerfile/Terraform/Compose misconfiguration)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          skip-dirs: reference,vendor,fixtures
+          trivyignores: .trivyignore
+          exit-code: "1"
+      - name: SBOM of the source tree (CycloneDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom-source.cdx.json
+          upload-artifact: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-source
+          path: sbom-source.cdx.json
+
+  images:
+    name: Container images (build, scan, SBOM) — not pushed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    needs: [dotnet, web]
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [api, worker, gateway-read, gateway-write, migrator]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build ${{ matrix.target }}
+        run: docker buildx build --load -f deploy/Dockerfile --target ${{ matrix.target }} -t invoiceos/${{ matrix.target }}:ci .
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: invoiceos/${{ matrix.target }}:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          exit-code: "1"
+      - name: Image SBOM (CycloneDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: invoiceos/${{ matrix.target }}:ci
+          format: cyclonedx-json
+          output-file: sbom-${{ matrix.target }}.cdx.json
+          upload-artifact: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.target }}
+          path: sbom-${{ matrix.target }}.cdx.json
+
+  codeql:
+    name: CodeQL (C#, TypeScript)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [csharp, javascript-typescript]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.language == 'csharp'
+        with:
+          global-json-file: global.json
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.language == 'csharp' && 'manual' || 'none' }}
+      - if: matrix.language == 'csharp'
+        run: dotnet build InvoiceOS.sln -c Release
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

@@ -62,6 +62,12 @@ var common = new Dictionary<string, string>
     ["Logging__LogLevel__Microsoft.Hosting.Lifetime"] = "Information",
 };
 var apiUrl = $"http://127.0.0.1:{opt.Port}";
+// A stale API from an aborted run on the same port would answer health checks against another database: refuse to start.
+using (var probe = new System.Net.Sockets.TcpClient())
+{
+    try { probe.Connect("127.0.0.1", opt.Port); throw new InvalidOperationException($"Port {opt.Port} is already in use; stop the previous run first."); }
+    catch (System.Net.Sockets.SocketException) { }
+}
 using var api = Proc.Start("api", opt.Api, work, new(common)
 {
     ["ASPNETCORE_ENVIRONMENT"] = "Development", // Dev sign-in (synthetic identities) is refused outside Development/Testing
@@ -77,6 +83,8 @@ using var worker = Proc.Start("worker", opt.Worker, work, new(common)
     ["Database__Worker"] = With("invoiceos_worker", pw.Worker),
 });
 using var sampler = new Sampler(api, worker);
+AppDomain.CurrentDomain.UnhandledException += (_, _) => { api.Dispose(); worker.Dispose(); };
+AppDomain.CurrentDomain.ProcessExit += (_, _) => { api.Dispose(); worker.Dispose(); };
 await WaitReadyAsync(apiUrl);
 Log("api and worker running");
 
