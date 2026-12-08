@@ -256,6 +256,13 @@ public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider 
                 if (!parsed.Supported || parsed.Document is null) { rejections.Add(new { row, code = parsed.UnsupportedReason ?? "UNSUPPORTED", column = "" }); continue; }
                 var schemaIssues = Domain.Billing.Fa3SchemaValidator.Validate(content);
                 var doc = parsed.Document with { Issues = [.. parsed.Document.Issues, .. schemaIssues.Select(i => i with { Code = "XSD_" + i.Code })] };
+                // Stored totals are numeric(18,2) (FA(3) TKwotowy also allows at most 2 fraction digits): a value that would be rounded
+                // or overflow on insert is rejected with an explicit code instead of being silently changed.
+                if (StoredAmountProblem(doc) is { } amountProblem)
+                {
+                    rejections.Add(new { row, code = "AMOUNT_" + amountProblem.Problem, column = amountProblem.Path });
+                    continue;
+                }
                 docs.Add(new DocumentToInsert(Guid.CreateVersion7(), "MANUAL_XML", objectId, System.Security.Cryptography.SHA256.HashData(content), null, doc));
             }
             catch (DomainException ex)
@@ -283,7 +290,9 @@ public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider 
         ErpManifest manifest;
         try
         {
-            manifest = ErpManifest.Parse(Encoding.UTF8.GetString(await storage.ReadBytesAsync(s, companyId, imp.ManifestObjectId!.Value)));
+            if (imp.ManifestObjectId is not { } manifestObjectId) throw new DomainException("MANIFEST_REQUIRED", "ERP import has no manifest.");
+            // Strict UTF-8 (optional BOM); malformed, null or mistyped members fail closed as MANIFEST_INVALID (permanent, no retry).
+            manifest = ErpManifest.Parse(await storage.ReadBytesAsync(s, companyId, manifestObjectId));
         }
         catch (DomainException ex)
         {
@@ -295,6 +304,10 @@ public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider 
         await storage.ReadAsync(s, companyId, imp.FileObjectId, csv);
         csv.Position = 0;
 
+        // Failure atomicity: everything the import writes downstream (snapshot, documents) happens after this savepoint and is rolled
+        // back if the file fails mid-way, so a FAILED import leaves no snapshot or documents visible to reconciliation, month-end,
+        // document lists or exports. Only the FAILED import row and its audit entry are committed.
+        await s.Transaction.SaveAsync("erp_import", s.Ct);
         var snapshot = Guid.CreateVersion7();
         var directions = manifest.Direction switch { "incoming" => new[] { "INCOMING" }, "outgoing" => new[] { "OUTGOING" }, _ => new[] { "INCOMING", "OUTGOING" } };
         await s.ExecuteAsync("""
@@ -304,9 +317,9 @@ public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider 
               @manifestJson::jsonb, @system, @u)
             """, new
         {
-            companyId, snapshot, from = manifest.PeriodFrom, to = manifest.PeriodTo, directions, states = manifest.PostingStates.Select(x => x.ToUpperInvariant()).ToArray(),
+            companyId, snapshot, from = manifest.PeriodFrom!.Value, to = manifest.PeriodTo!.Value, directions, states = manifest.PostingStates.Select(x => x.ToUpperInvariant()).ToArray(),
             declared = manifest.RecordCount, file = imp.FileObjectId, man = imp.ManifestObjectId, manifestJson = DbSession.ToJson(new { manifest.Format, manifest.Completeness, manifest.Direction, manifest.RecordCount, manifest.PostingStates }),
-            system = manifest.SourceSystem.Length > 100 ? manifest.SourceSystem[..100] : manifest.SourceSystem, u = job.RequestedBy,
+            system = manifest.SourceSystem, u = job.RequestedBy, // length validated by ErpManifest.Validate (<= 100)
         });
 
         long accepted = 0;
@@ -331,34 +344,48 @@ public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider 
         }
         catch (DomainException ex)
         {
-            await s.ExecuteAsync("UPDATE app.source_snapshots SET coverage_status = 'INCOMPLETE', coverage_reason = @code, completed_at = now() WHERE company_id = @companyId AND id = @snapshot",
-                new { code = ex.Code, companyId, snapshot });
+            await s.Transaction.RollbackAsync("erp_import", s.Ct);
             await FailAsync(s, companyId, importId, ex.Code);
             return;
         }
         var coverage = summary.CoverageStatus == "COMPLETE" && accepted == summary.Accepted ? "COMPLETE" : "INCOMPLETE";
         var reason = coverage == "COMPLETE" ? null :
-            !summary.HashMatches ? "FILE_HASH_MISMATCH" : !summary.CountMatches ? "RECORD_COUNT_MISMATCH" : summary.Rejected.Count > 0 ? "ROWS_REJECTED" :
+            !summary.HashMatches ? "FILE_HASH_MISMATCH" : !summary.CountMatches ? "RECORD_COUNT_MISMATCH" : summary.RejectedCount > 0 ? "ROWS_REJECTED" :
             manifest.Completeness != "complete" ? "MANIFEST_DECLARES_PARTIAL" : "DUPLICATE_ROWS";
         await s.ExecuteAsync("UPDATE app.source_snapshots SET coverage_status = @coverage, coverage_reason = @reason, record_count = @accepted, completed_at = now() WHERE company_id = @companyId AND id = @snapshot",
             new { coverage, reason, accepted, companyId, snapshot });
-        await FinishAsync(s, companyId, importId, snapshot, summary.RowsRead, accepted,
-            summary.Rejected.Take(1000).Select(r => (object)new { row = r.RowNumber, code = r.Code, column = r.Column }).ToList());
+        // Rows the database skipped as duplicates of already imported documents are rejected rows too: rows_rejected counts every
+        // rejected row (rows_read = rows_accepted + rows_rejected); the rejections array holds at most 1000 row details.
+        var dbSkipped = summary.Accepted - accepted;
+        var details = summary.Rejected.Take(ErpNeutralImporter.MaxRejectedDetails).Select(r => (object)new { row = r.RowNumber, code = r.Code, column = r.Column }).ToList();
+        if (dbSkipped > 0 && details.Count < ErpNeutralImporter.MaxRejectedDetails)
+            details.Add(new { row = (int?)null, code = "DUPLICATE_ORIGINAL_ALREADY_IMPORTED", column = (string?)null, count = dbSkipped });
+        await FinishAsync(s, companyId, importId, snapshot, summary.RowsRead, accepted, details, summary.RejectedCount + dbSkipped);
         await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), documents: accepted);
         await OfficeService.MarkStepAsync(s, "first_import");
     }
 
-    internal static async Task FinishAsync(DbSession s, Guid companyId, Guid importId, Guid? snapshot, long read, long accepted, IReadOnlyList<object> rejections)
+    /// <param name="rejectedCount">Total rejected rows when <paramref name="rejections"/> is a capped detail list; defaults to its length.</param>
+    internal static async Task FinishAsync(DbSession s, Guid companyId, Guid importId, Guid? snapshot, long read, long accepted, IReadOnlyList<object> rejections,
+        long? rejectedCount = null)
     {
+        var rejected = rejectedCount ?? rejections.Count;
         await s.ExecuteAsync("""
             UPDATE app.import_jobs SET status = @status, snapshot_id = @snapshot, rows_read = @read, rows_accepted = @accepted, rows_rejected = @rejected,
               rejections = @rej::jsonb, finished_at = now() WHERE company_id = @companyId AND id = @importId
             """, new
         {
-            status = rejections.Count == 0 ? "COMPLETED" : "COMPLETED_WITH_REJECTIONS", snapshot, read, accepted, rejected = (long)rejections.Count,
+            status = rejections.Count == 0 && rejected == 0 ? "COMPLETED" : "COMPLETED_WITH_REJECTIONS", snapshot, read, accepted, rejected,
             rej = DbSession.ToJson(rejections), companyId, importId,
         });
-        await s.AuditAsync("import.completed", "import", importId.ToString(), companyId, new { accepted, rejected = rejections.Count });
+        await s.AuditAsync("import.completed", "import", importId.ToString(), companyId, new { accepted, rejected });
+    }
+
+    private static (string Problem, string? Path)? StoredAmountProblem(NormalizedDocument d)
+    {
+        foreach (var f in new[] { d.GrossTotal, d.NetTotalDerived, d.VatTotalDerived })
+            if (f.IsPresent && StoredAmount.Problem(f.Value) is { } p) return (p, f.SourcePath);
+        return null;
     }
 
     internal static async Task FailAsync(DbSession s, Guid companyId, Guid importId, string code)
