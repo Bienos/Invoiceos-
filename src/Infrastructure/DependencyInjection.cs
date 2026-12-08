@@ -25,6 +25,8 @@ public sealed class PlatformOptions
     public string LocalMasterKeyRef { get; set; } = "local:v1";
     /// <summary>Signing secret of the DEMO payment provider (synthetic webhooks). Unset → payments unavailable.</summary>
     public string? DemoPaymentSecret { get; set; }
+    /// <summary>Minutes after a send attempt before a conclusive KSeF miss proves absence (see SubmissionPolicy).</summary>
+    public int AbsenceProofMinutes { get; set; } = 60;
 }
 
 public static class DependencyInjection
@@ -101,6 +103,7 @@ public static class DependencyInjection
         services.AddSingleton<InvoiceService>();
         services.AddSingleton<RecurringService>();
         services.AddSingleton<OrderImportProcessor>();
+        services.AddSingleton(new SubmissionPolicy(TimeSpan.FromMinutes(Math.Max(0, platform.AbsenceProofMinutes))));
         services.AddSingleton<SubmissionProcessor>();
         services.AddSingleton<AuditService>();
         services.AddSingleton<DataExportService>();

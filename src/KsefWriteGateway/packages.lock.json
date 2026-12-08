@@ -2,18 +2,6 @@
   "version": 2,
   "dependencies": {
     "net10.0": {
-      "Dapper": {
-        "type": "Direct",
-        "requested": "[2.1.100, )",
-        "resolved": "2.1.100",
-        "contentHash": "zKwgGfxkDIVLGU2WIsl57DwTgj17+fa5v0u2eiVMxU92GXN2fRIn2M8QMGtyGFrPSbVOYKgGFxAxEFL6CB9tTw=="
-      },
-      "Npgsql": {
-        "type": "Direct",
-        "requested": "[10.0.4, )",
-        "resolved": "10.0.4",
-        "contentHash": "m2VCpcU9MKD8lLxTn+YaNIRWd+Gz3y/9wIaM+2ifDF24xZ2Kvvjx4CDB2BIgobr1Gj6a/gsdmfz1sQ+kmd7liw=="
-      },
       "Microsoft.Bcl.Cryptography": {
         "type": "Transitive",
         "resolved": "10.0.2",
@@ -78,6 +66,16 @@
       "invoiceos.ksefcontracts": {
         "type": "Project"
       },
+      "invoiceos.ksefgatewaycore": {
+        "type": "Project",
+        "dependencies": {
+          "Dapper": "[2.1.100, )",
+          "InvoiceOS.Domain": "[1.0.0, )",
+          "InvoiceOS.KsefContracts": "[1.0.0, )",
+          "KSeF.Client": "[1.0.0, )",
+          "Npgsql": "[10.0.4, )"
+        }
+      },
       "ksef.client": {
         "type": "Project",
         "dependencies": {
@@ -94,6 +92,12 @@
       "ksef.client.core": {
         "type": "Project"
       },
+      "Dapper": {
+        "type": "CentralTransitive",
+        "requested": "[2.1.100, )",
+        "resolved": "2.1.100",
+        "contentHash": "zKwgGfxkDIVLGU2WIsl57DwTgj17+fa5v0u2eiVMxU92GXN2fRIn2M8QMGtyGFrPSbVOYKgGFxAxEFL6CB9tTw=="
+      },
       "Microsoft.Maui.Graphics": {
         "type": "CentralTransitive",
         "requested": "[10.0.120, )",
@@ -109,6 +113,12 @@
           "Microsoft.Maui.Graphics": "10.0.120",
           "SkiaSharp": "4.150.1"
         }
+      },
+      "Npgsql": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.4, )",
+        "resolved": "10.0.4",
+        "contentHash": "m2VCpcU9MKD8lLxTn+YaNIRWd+Gz3y/9wIaM+2ifDF24xZ2Kvvjx4CDB2BIgobr1Gj6a/gsdmfz1sQ+kmd7liw=="
       },
       "QRCoder": {
         "type": "CentralTransitive",

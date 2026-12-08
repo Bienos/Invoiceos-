@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shared implementation of the separately deployed KSeF read and write gateways: request authentication, connection re-validation,
+       credential sealing, the official-SDK adapter (TEST/PROD) and the synthetic DEMO simulator. Hosts choose the gateway kind. -->
+  <PropertyGroup><RootNamespace>InvoiceOS.KsefGateway</RootNamespace></PropertyGroup>
+  <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../KsefContracts/InvoiceOS.KsefContracts.csproj" />
+    <ProjectReference Include="../Domain/InvoiceOS.Domain.csproj" />
+    <ProjectReference Include="../../vendor/build/KSeF.Client/KSeF.Client.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Dapper" />
+  </ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="InvoiceOS.IntegrationTests" /><InternalsVisibleTo Include="InvoiceOS.UnitTests" /></ItemGroup>
+</Project>

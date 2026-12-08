@@ -257,6 +257,7 @@ public sealed class KsefSyncProcessor(Db worker, IKsefReadGatewayClient gateway,
         var isDemo = company.IsDemo;
         var companyNip = company.Nip;
         var unsupported = 0;
+        var integrityIssues = 0;
         var direction = p.SubjectType == "Subject1" ? DocumentDirection.Outgoing : p.SubjectType == "Subject2" ? DocumentDirection.Incoming : DocumentDirection.ThirdParty;
         var snapshotId = Guid.CreateVersion7();
         var total = 0;
@@ -264,6 +265,8 @@ public sealed class KsefSyncProcessor(Db worker, IKsefReadGatewayClient gateway,
         {
             var data = status.PartCount == 0 ? new ExportPartResponse(0, [], [], []) : await gateway.ExportPartAsync(new ExportPartRequest(connRef, reference, part), ct);
             var last = part == Math.Max(1, status.PartCount) - 1;
+            integrityIssues += data.Issues.Count;
+            if (data.Invoices.Any(i => string.IsNullOrWhiteSpace(i.KsefNumber))) throw new InvalidOperationException("KSEF_NUMBER_MISSING_IN_PACKAGE");
             total += await worker.RunAsync(ctx, async s =>
             {
                 await s.AssertFenceAsync(job);
@@ -302,8 +305,9 @@ public sealed class KsefSyncProcessor(Db worker, IKsefReadGatewayClient gateway,
                     {
                         companyId, snapshotId, from = DateOnly.FromDateTime(windowFrom.UtcDateTime),
                         to = advanced.LastHwm is { } h ? DateOnly.FromDateTime(h.UtcDateTime) : (DateOnly?)null,
-                        cov = status.IsTruncated == true || unsupported > 0 ? "INCOMPLETE" : advanced.LastHwm is null ? "UNKNOWN" : "COMPLETE",
-                        reason = unsupported > 0 ? "UNSUPPORTED_DOCUMENT_SCHEMA_IN_PACKAGE" : status.IsTruncated == true ? "PACKAGE_TRUNCATED_CONTINUING" : advanced.LastHwm is null ? "NO_HWM_RETURNED" : null,
+                        cov = status.IsTruncated == true || unsupported > 0 || integrityIssues > 0 ? "INCOMPLETE" : advanced.LastHwm is null ? "UNKNOWN" : "COMPLETE",
+                        reason = integrityIssues > 0 ? "PACKAGE_INTEGRITY_ISSUES" : unsupported > 0 ? "UNSUPPORTED_DOCUMENT_SCHEMA_IN_PACKAGE"
+                            : status.IsTruncated == true ? "PACKAGE_TRUNCATED_CONTINUING" : advanced.LastHwm is null ? "NO_HWM_RETURNED" : null,
                         count = status.InvoiceCount,
                     });
                     await s.ExecuteAsync("""
