@@ -1,24 +1,16 @@
 # Chart of accounts CSV (`konto;nazwa[;aktywne]`)
 
 **Source of truth:** `src/Infrastructure/Features/Automate/AutomateServices.cs`:
-- `ChartService.ParseCsv`, `CreateDraftAsync`, `Validate`, `Hash`, `RequestApprovalAsync` and `ApplyApprovedAsync`,
-  with `MaxAccounts = 5000`;
+- `ChartService.ParseCsv`, `ParseActive`, `CreateDraftAsync`, `Validate`, `Hash`, `RequestApprovalAsync` and
+  `ApplyApprovedAsync`, with `MaxAccounts = 5000` and `MaxCsvBytes = 5 * 1024 * 1024`;
 - `ApprovalService` and `ApprovalWorkflow`.
 
 Also:
 - `src/Api/Endpoints/AutomateEndpoints.cs` (`POST /charts/csv`);
-- `src/Domain/Imports/CsvStreamReader.cs`;
+- `src/Domain/Imports/StrictUtf8.cs` and `src/Domain/Imports/CsvStreamReader.cs`;
 - `src/Infrastructure/Database/Migrations/0004_automate.sql` (`chart_versions`, `chart_accounts`).
 
 The format has no format identifier or parser version constant.
-
-> **Known defect.** A CSV upload that passes all validation is currently **refused by the database**:
-> - The endpoint creates the draft with `source = "CSV"` (`AutomateEndpoints.cs`, line 31).
-> - The `chart_versions.source` column only allows `'MANUAL'` and `'IMPORT_CSV'` (`0004_automate.sql`, line 11).
->
-> The insert therefore fails with a check-constraint violation. The API maps this to `400 VALUE_INVALID`, and no
-> draft is created. The rest of this document describes the parser and workflow as written. Charts can still be
-> created through the JSON endpoint `POST .../charts`, which uses source `MANUAL`.
 
 ---
 
@@ -29,11 +21,13 @@ The format has no format identifier or parser version constant.
 - The CSV is parsed **synchronously in the API request**. There is no import job.
 - **Permission:** `RulesEdit` on the company, and the company must be writable (no kill switch).
 - **Response:** `{ "id": "<chart version id>" }`. Errors are returned as HTTP problem details.
-- **File size:**
-  - the endpoint rejects an empty file or one larger than 5 MiB with `400 FILE_SIZE_INVALID` ("maks. 5 MB");
-  - **however, this endpoint sets no per-endpoint request-size limit**, so Kestrel's global limit of **2 MiB** for the
-    request body (`src/Api/Program.cs`, `MaxRequestBodySize`) applies first. The multipart body, including the file,
-    must stay under 2 MiB.
+- **Stored as:** a new chart version with `source = 'IMPORT_CSV'`. The JSON endpoint `POST .../charts` uses
+  `source = 'MANUAL'`.
+- **File size:** the file must be 1 byte to 5 MiB (5,242,880 bytes). Otherwise the request fails with
+  `400 FILE_SIZE_INVALID` (the message says "maks. 5 MB").
+- **Request size:** the endpoint sets its own request-size limit of 5 MiB + 64 KiB (5,308,416 bytes) for the whole
+  request body, multipart framing included. A larger body is refused with HTTP 413. Kestrel's global 2 MiB limit does
+  not apply to this endpoint.
 
 ---
 
@@ -41,20 +35,21 @@ The format has no format identifier or parser version constant.
 
 | Property | Value |
 |---|---|
-| Encoding | `StreamReader` with `Encoding.UTF8` and BOM detection. The UTF-8 BOM is skipped, and UTF-16/32 BOMs are also detected. **Invalid bytes are replaced with U+FFFD, not rejected.** |
+| Encoding | **Strict UTF-8** (`StrictUtf8`). A leading UTF-8 BOM is skipped. Any invalid UTF-8 byte sequence fails the request with `400 CSV_ENCODING_INVALID`; bytes are never replaced with U+FFFD. A UTF-16 or UTF-32 file that starts with a BOM is rejected the same way, because the BOM bytes are not valid UTF-8. UTF-16 text **without** a BOM is not detected as an encoding error: it decodes to text with NUL characters and then fails the header check (`CSV_HEADER`). |
 | Delimiter | `;` (fixed) |
 | Quoting and line breaks | `CsvStreamReader`: see [erp-neutral-v1.md §3.2](erp-neutral-v1.md#32-csv-syntax-csvstreamreader) |
-| Blank lines | **Not skipped** (section 4) |
+| Blank lines | **Skipped**, before the header and between data rows. A record is blank when every field is empty or whitespace, so an empty line, a line of spaces and a line such as `;;` are all skipped. |
 
-A CSV syntax or limit error is returned as `400`. The codes are `CSV_FIELD_TOO_LONG`, `CSV_TOO_MANY_COLUMNS`,
-`CSV_TOO_MANY_ROWS` and `CSV_UNTERMINATED_QUOTE`.
+A CSV syntax or limit error fails the request with `400` and the reader's code: `CSV_FIELD_TOO_LONG`,
+`CSV_TOO_MANY_COLUMNS`, `CSV_TOO_MANY_ROWS` or `CSV_UNTERMINATED_QUOTE`. The message starts with
+"Plik CSV jest nieprawidłowy: ".
 
 ---
 
 ## 3. Header and columns
 
-The first record is the header. Header names are trimmed and matched **case-insensitively**, and each logical column
-accepts a Polish or an English name:
+The first non-blank record is the header. Each header cell is trimmed and lower-cased (invariant culture), so matching
+is case-insensitive. Each logical column accepts a Polish or an English name:
 
 | Logical column | Accepted header names | Required | Value rule |
 |---|---|---|---|
@@ -62,48 +57,64 @@ accepts a Polish or an English name:
 | account name | `nazwa` or `name` | yes | trimmed |
 | active flag | `aktywne` or `active` | no | see below |
 
-- Column order is free. For each column, the first matching header cell is used. Other columns are ignored.
-- If the file is empty, the request fails with `400 CSV_EMPTY`.
+- Column order is free. For each logical column, the first header cell with either accepted name is used. Other
+  columns, and cells beyond the header's width, are ignored.
+- If the file is empty or contains only blank records, the request fails with `400 CSV_EMPTY`.
 - If the code or name column is missing, it fails with `400 CSV_HEADER` ("Wymagane kolumny: konto;nazwa[;aktywne].").
+- A file with a header and no data rows parses to zero accounts and is then rejected by validation with
+  `CHART_EMPTY` (section 5).
 
 ### Active flag (`aktywne`)
 
-The account is **active** (`true`) when any of these holds:
+The cell is trimmed and lower-cased, then matched against a fixed vocabulary:
 
-- the `aktywne` column is absent;
-- the row has no cell at that position;
-- the trimmed cell is exactly one of `""` (empty), `1`, `true`, `tak` or `TAK`.
+| Meaning | Accepted values (any letter case) |
+|---|---|
+| active (`true`) | empty cell, `1`, `tak`, `true`, `yes` |
+| inactive (`false`) | `0`, `nie`, `false`, `no` |
 
-**Every other value makes the account inactive (`false`).** Values such as `0`, `false`, `nie` and `N` are inactive.
-So are values that look like "yes" but are not in the list, such as `True`, `TRUE`, `Tak` and `yes`. The matching is
-case-sensitive except for the two spellings `tak` and `TAK`, and unknown values are not rejected.
+- **Any other value is rejected** with the row issue `ACTIVE_VALUE_INVALID` (section 4). For example `N`, `t`, `2`
+  and `może` are rejected. Values are never guessed as inactive.
+- The account is also **active** when the `aktywne` column is absent from the header, or when the row has no cell at
+  that position (a row shorter than the header).
 
 ---
 
 ## 4. Row handling
 
-Every record after the header becomes one account entry, **including blank lines**:
+Every non-blank record after the header is one account entry. Rows are checked in this order:
 
-- **Missing name cell:** if the row has no cell at the name position, the name is `""`. That then fails validation
-  with `ACCOUNT_NAME_INVALID`.
-- **Missing code cell:** the code cell is read **without a bounds check**. If the code column is not the first column
-  and a row is shorter than the header (for example a blank line, including a blank line at the end of the file),
-  parsing throws `ArgumentOutOfRangeException`. The API returns `500 INTERNAL`.
-- **Blank line, code column first:** if the code column is first, a blank line becomes an account with an empty code.
-  Validation then rejects the whole file with `CHART_INVALID` (`ACCOUNT_CODE_INVALID`, `ACCOUNT_NAME_INVALID`).
-- **Too many rows:** reading a 5001st data record fails immediately with `400 CHART_TOO_LARGE`.
+1. **Account limit.** If 5000 accounts have already been accepted, the request fails immediately with
+   `400 CHART_TOO_LARGE`. Rows that were reported as issues do not count toward the 5000.
+2. **Short row.** If the row has fewer cells than needed to reach both the code and the name column, it is reported
+   as `ROW_TOO_SHORT`. For example, with the header `nazwa;konto` the row `Kasa` is too short.
+3. **Active flag.** A value outside the vocabulary in section 3 is reported as `ACTIVE_VALUE_INVALID`.
+
+A row that passes these checks becomes an account with the trimmed code, the trimmed name and the active flag. An
+empty code or name is not a row issue: it is caught by validation (section 5).
+
+**Row issues.** Parsing continues after a row issue, so every malformed row is reported. If there is at least one row
+issue, the request fails with `400 CHART_INVALID` and lists the issues:
+
+- each issue has the code (`ROW_TOO_SHORT` or `ACTIVE_VALUE_INVALID`), the path `wiersz N` and a Polish message;
+- at most 100 row issues are listed;
+- validation (section 5) does not run in that case, so account-level issues appear only once the row issues are fixed.
+
+**Line numbers.** In `wiersz N`, the header is line 1 and every following record adds 1, **including skipped blank
+records**. Blank records before the header are not counted. `N` counts CSV records, not physical lines, so a quoted
+field that contains a line break does not increase it.
 
 ---
 
 ## 5. Validation (all or nothing)
 
-`CreateDraftAsync` validates the whole list. If there is **any** issue, nothing is stored and the response is
-`400 CHART_INVALID`, with one entry per issue. The entry's path is the account code.
+`CreateDraftAsync` validates the whole list of accounts. If there is **any** issue, nothing is stored and the
+response is `400 CHART_INVALID`, with one entry per issue. The entry's path is the account code.
 
 | Issue code | Rule |
 |---|---|
 | `CHART_EMPTY` | The file has no accounts. |
-| `CHART_TOO_LARGE` | More than 5000 accounts. |
+| `CHART_TOO_LARGE` | More than 5000 accounts. (The parser normally stops at 5000 first, see section 4.) |
 | `ACCOUNT_CODE_INVALID` | The code must match `^[0-9A-Za-z][0-9A-Za-z\-./]{0,39}$`: 1–40 characters, ASCII letters and digits, plus `-`, `.` and `/` after the first character. The database enforces the same pattern. |
 | `ACCOUNT_NAME_INVALID` | The name must be non-blank and at most 200 characters. |
 | `ACCOUNT_DUPLICATE` | The code repeats an earlier code. Comparison is ordinal and case-sensitive, so `201` and `201` are duplicates but `abc` and `ABC` are not. |
@@ -117,6 +128,7 @@ Validation stops collecting issues once there are more than 100, so the response
 1. **Draft.** Each successful upload creates a **new** chart version:
    - `version` is the company's current maximum plus 1;
    - `status` is `DRAFT`;
+   - `source` is `IMPORT_CSV`;
    - `content_hash` is computed as shown below.
 
    ```
@@ -156,13 +168,14 @@ Rule sets refer to a specific chart version (`rule_sets.chart_version_id`).
 konto;nazwa;aktywne
 100;Kasa DEMO;tak
 130;Rachunek bankowy DEMO;1
+
 201;Rozrachunki z odbiorcami DEMO;
-202-01;Rozrachunki z dostawcami DEMO;nie
+202-01;Rozrachunki z dostawcami DEMO;NIE
 ```
 
-`ParseCsv` reads this as four accounts. `100`, `130` and `201` are active, and `202-01` is inactive. The file must
-not end with an extra blank line (section 4). Because of the defect described at the top, uploading it currently
-returns `400 VALUE_INVALID`.
+This creates a `DRAFT` chart version with four accounts. `100`, `130` and `201` are active (`201` has an empty cell),
+and `202-01` is inactive. The blank line is skipped. If the last row were `202-01;Rozrachunki z dostawcami DEMO;N`,
+the request would fail with `400 CHART_INVALID` and the issue `ACTIVE_VALUE_INVALID` at `wiersz 6`.
 
 ---
 
@@ -170,13 +183,15 @@ returns `400 VALUE_INVALID`.
 
 | Limit | Value | Where |
 |---|---|---|
-| File size (code check) | 1 byte to 5 MiB (`400 FILE_SIZE_INVALID`) | `AutomateEndpoints` |
-| Request body (effective) | 2 MiB (Kestrel global `MaxRequestBodySize`; no endpoint override). HTTP 413 above it. | `src/Api/Program.cs` |
-| Multipart | 210 MiB `MultipartBodyLengthLimit`, 64 form values (the 2 MiB limit is reached first) | `src/Api/Program.cs` |
+| File size | 1 byte to 5 MiB, 5,242,880 bytes (`400 FILE_SIZE_INVALID`) | `AutomateEndpoints`, `ChartService.MaxCsvBytes` |
+| Request body | 5 MiB + 64 KiB, 5,308,416 bytes (endpoint `RequestSizeLimit`). HTTP 413 above it. | `AutomateEndpoints` |
+| Multipart | 210 MiB `MultipartBodyLengthLimit`, 64 form values (the endpoint limit is reached first) | `src/Api/Program.cs` |
 | Upload rate | 30 per minute per user (`429`) | `upload` rate-limit policy |
 | Accounts | 5000 (`CHART_TOO_LARGE`) | `ChartService.MaxAccounts` |
 | Account code | 1–40 characters, pattern above | `Validate`, plus a database check |
 | Account name | 1–200 characters | `Validate`, plus a database check |
 | Field length | 4096 characters (`CSV_FIELD_TOO_LONG`) | `CsvLimits` |
-| Fields per record | nominal 200. 201 are accepted in practice and 202 are rejected (`CSV_TOO_MANY_COLUMNS`). | `CsvLimits`, `CsvStreamReader` |
-| Reported issues | about 100 (collection stops after more than 100) | `Validate` |
+| Fields per record | 200 (`CSV_TOO_MANY_COLUMNS`) | `CsvLimits`, `CsvStreamReader` |
+| Records | 2,000,000 including the header and blank records (`CSV_TOO_MANY_ROWS`) | `CsvLimits` |
+| Listed row issues | 100 (`ROW_TOO_SHORT`, `ACTIVE_VALUE_INVALID`) | `ParseCsv` |
+| Listed validation issues | about 100 (collection stops after more than 100) | `Validate` |

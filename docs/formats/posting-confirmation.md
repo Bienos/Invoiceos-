@@ -2,15 +2,19 @@
 
 **Source of truth:** `src/Infrastructure/Features/Automate/AutomateServices.cs`:
 - `PostingService.ExportFormat = "invoiceos.posting-neutral/1"`;
-- `PostingService.ExportAsync`, `DownloadExportAsync` and `ProcessConfirmationAsync`;
+- `PostingService.ExportAsync`, `DownloadExportAsync` and `ProcessConfirmationAsync`, with
+  `MaxConfirmationRows = 200_000`;
 - `PostingEngine.ProposalHash`.
 
 Also:
-- `src/Infrastructure/Features/Guard/GuardServices.cs` (`MonthEndService.Csv`);
+- `src/Infrastructure/Features/Platform/PlatformServices.cs` (`Csv.Cell`, used through `MonthEndService.Csv` in
+  `src/Infrastructure/Features/Guard/GuardServices.cs`);
+- `src/Domain/Imports/StrictUtf8.cs` and `src/Domain/Imports/CsvStreamReader.cs`;
 - `src/Domain/Common/Hashing.cs` (`StableKey`);
 - `src/Domain/Rules/RuleEngine.cs` (`PostingLine`);
 - `src/Api/Endpoints/AutomateEndpoints.cs`;
-- `src/Infrastructure/Database/Migrations/0004_automate.sql` and `0009_workflow_additions.sql`.
+- `src/Infrastructure/Database/Migrations/0004_automate.sql`, `0009_workflow_additions.sql` and
+  `0014_export_confirmation_states.sql`.
 
 The confirmation file has no format identifier or parser version constant.
 
@@ -25,8 +29,19 @@ or the person who loads the file into it, then returns a **confirmation file**. 
 ```
 posting proposal:  NEEDS_REVIEW ─approve─► APPROVED / AUTO_APPROVED ─export─► EXPORTED ─confirmation─► POSTING_CONFIRMED
                                                                                          └────────────► POSTING_REJECTED
-ERP export file:   GENERATED ─download─► DOWNLOADED ─confirmation (≥1 matching row)─► CONFIRMATION_IMPORTED
+
+ERP export file:   GENERATED ─download─► DOWNLOADED
+                   GENERATED or DOWNLOADED ─confirmation─► PARTIALLY_CONFIRMED   (some proposals still EXPORTED)
+                                                       └─► CONFIRMATION_IMPORTED (no proposal still EXPORTED)
+                   PARTIALLY_CONFIRMED ─later confirmation─► PARTIALLY_CONFIRMED or CONFIRMATION_IMPORTED
 ```
+
+- Downloading only changes `GENERATED` to `DOWNLOADED`. Downloading a confirmed or partly confirmed export does not
+  change its status.
+- A confirmation can be imported for an export that was never downloaded.
+- Migration `0014_export_confirmation_states.sql` added `PARTIALLY_CONFIRMED` to the `erp_exports.status` check. It
+  also changed every existing `CONFIRMATION_IMPORTED` export that still had an `EXPORTED` proposal to
+  `PARTIALLY_CONFIRMED`.
 
 Posting proposals are only generated for documents with source `KSEF` or `MANUAL_XML`
 (`PostingService.ApplyAsync`). Documents imported through the neutral ERP format never appear in this export.
@@ -40,8 +55,8 @@ Posting proposals are only generated for documents with source `KSEF` or `MANUAL
 | Endpoint | Permission | Effect |
 |---|---|---|
 | `POST /api/o/{officeId}/c/{companyId}/postings/exports` | `DocumentsExport` **and** `PostingsApprove`; company writable | Generates one file with **every** eligible proposal of the company. No period filter is applied. Returns `ErpExportDto { id, format, objectId, proposalCount, contentSha256, status: "GENERATED", ... }`. |
-| `GET .../postings/exports` | `DocumentsRead` | Lists the last 100 exports, with `contentSha256` and `status`. |
-| `GET .../postings/exports/{id}/download` | `DocumentsExport` | Streams the stored bytes as `text/csv`, file name `dekrety-{exportId without hyphens}.csv`. Sets the status `GENERATED` → `DOWNLOADED`. It can be downloaded again at any time. |
+| `GET .../postings/exports` | `DocumentsRead` | Lists the last 100 exports, with `contentSha256` and `status` (`GENERATED`, `DOWNLOADED`, `PARTIALLY_CONFIRMED` or `CONFIRMATION_IMPORTED`). |
+| `GET .../postings/exports/{id}/download` | `DocumentsExport` | Streams the stored bytes as `text/csv`, file name `dekrety-{exportId without hyphens}.csv`. Sets the status `GENERATED` → `DOWNLOADED`; other statuses are left unchanged. It can be downloaded again at any time. |
 
 **Eligible proposals** meet all of these conditions:
 
@@ -52,6 +67,11 @@ Posting proposals are only generated for documents with source `KSEF` or `MANUAL
 They are locked (`FOR UPDATE`) and ordered by document `issue_date` ascending, with null dates last (PostgreSQL
 default), then by proposal id. If there are none, the request fails with `400 NOTHING_TO_EXPORT`.
 
+**Amount scale check.** While the file is built, every line amount must be exact at 2 decimal places
+(`decimal.Round(amount, 2) == amount`). If any amount has a non-zero digit after the second decimal place, the
+whole request fails with `400 EXPORT_AMOUNT_SCALE`. Nothing is stored and no proposal changes status. Amounts are
+never rounded for the file.
+
 After the file is stored, every exported proposal becomes `EXPORTED` with `export_id` set. A proposal is therefore
 exported only once.
 
@@ -61,7 +81,7 @@ exported only once.
 |---|---|
 | Encoding | UTF-8, **no BOM** (`Encoding.UTF8.GetBytes`) |
 | Delimiter | `;` |
-| Line terminator | `Environment.NewLine` of the API process (`StringBuilder.AppendLine`). This is LF on Linux and CRLF on Windows. |
+| Line terminator | **CRLF** (`\r\n`) after every line, the last line included, whatever the server OS |
 | Header | always present, exactly as shown below |
 | Rows | **one row per posting line.** A proposal with N lines produces N rows that share `proposal_id` and `proposal_hash`. |
 | Integrity | The SHA-256 of the exact bytes is computed when the file is stored. It is kept as `erp_exports.content_sha256` (lower-case hex) and returned as `contentSha256`. A download re-verifies the stored object against this hash and fails if it does not match. |
@@ -77,21 +97,20 @@ format;export_id;proposal_id;proposal_hash;document_id;ksef_number;invoice_numbe
 | 3 | `proposal_id` | UUID of the posting proposal |
 | 4 | `proposal_hash` | 64 lower-case hex characters (section 2.3) |
 | 5 | `document_id` | UUID of the InvoiceOS document |
-| 6 | `ksef_number` | KSeF number or empty. Passed through `MonthEndService.Csv` (see the escaping rules below). |
-| 7 | `invoice_number` | Invoice number or empty. Passed through `MonthEndService.Csv`. |
+| 6 | `ksef_number` | KSeF number or empty. Passed through `Csv.Cell` (see the escaping rules below). |
+| 7 | `invoice_number` | Invoice number or empty. Passed through `Csv.Cell`. |
 | 8 | `issue_date` | `YYYY-MM-DD`, or empty if unknown |
 | 9 | `line_no` | 1-based line number within the proposal |
 | 10 | `account` | Chart-of-accounts code, written raw with no escaping. Approved chart codes match `^[0-9A-Za-z][0-9A-Za-z\-./]{0,39}$`, so they contain no `;`. |
 | 11 | `side` | `Dr` (debit) or `Cr` (credit) |
-| 12 | `amount` | `DecimalText.Format2`: invariant culture, `.` as the decimal separator, exactly 2 decimals, no thousands separators. The value is the document's net, VAT or gross amount, as selected by the rule. Lines with amount 0 are left out. The sign is not normalized. |
+| 12 | `amount` | `DecimalText.Format2`: invariant culture, `.` as the decimal separator, exactly 2 decimals, no thousands separators. Because of the scale check in section 2.1, this is the exact amount, not a rounded one. The value is the document's net, VAT or gross amount, as selected by the rule. Lines with amount 0 are left out. The sign is not normalized. |
 | 13 | `currency` | The document currency (3 letters), or empty |
 
-**Escaping by `MonthEndService.Csv`** (columns 6 and 7 only):
+**Escaping by `Csv.Cell`** (columns 6 and 7 only):
 
 1. A value that starts with `=`, `+`, `-`, `@`, TAB or CR gets a `'` prefix, to block spreadsheet formula injection.
    For example, an invoice number `-5` is exported as `'-5`.
-2. The value is then wrapped in `"` with `""` escaping if it contains `;`, `"` or LF. **A CR that is not the first
-   character does not trigger quoting.**
+2. The value is then wrapped in `"` with `""` escaping if it contains `;`, `"`, LF or CR.
 
 ### 2.3 `proposal_hash`
 
@@ -110,6 +129,8 @@ never changes. When rules are re-applied, a new proposal is created and the old 
 is still `NEEDS_REVIEW`.
 
 ### 2.4 Example rows (illustrative; ids and hashes are synthetic)
+
+Each line below ends with CRLF in the actual file.
 
 ```csv
 format;export_id;proposal_id;proposal_hash;document_id;ksef_number;invoice_number;issue_date;line_no;account;side;amount;currency
@@ -130,19 +151,20 @@ CSV (stored as `text/csv`).
 - **Permission:** `PostingsApprove`. The company must be writable and the subscription must have the `Write`
   capability.
 - **Processing:** the worker job is `import.posting_confirmation`. The whole file is loaded into memory and processed
-  in **one database transaction**.
+  in **one database transaction**, in two phases (section 3.4).
 
 ### 3.2 Syntax
 
 | Property | Value |
 |---|---|
-| Encoding | `Encoding.UTF8` with BOM detection. The UTF-8 BOM is skipped, and UTF-16/32 BOMs are also detected. **Invalid bytes are replaced with U+FFFD, not rejected.** |
+| Encoding | **Strict UTF-8** (`StrictUtf8`). A leading UTF-8 BOM is skipped. Any invalid UTF-8 byte sequence fails the import (`FAILED`, `CSV_ENCODING_INVALID`) before any proposal is changed; bytes are never replaced with U+FFFD. A UTF-16 or UTF-32 file that starts with a BOM fails the same way. |
 | Delimiter | `;` (fixed) |
 | Quoting and line breaks | `CsvStreamReader`: see [erp-neutral-v1.md §3.2](erp-neutral-v1.md#32-csv-syntax-csvstreamreader) |
-| Header | Trimmed and lower-cased, so matching is case-insensitive. **Required:** `proposal_id`, `proposal_hash`, `result`. **Optional:** `erp_reference`. Columns may be in any order, and other columns are ignored. |
-| Blank lines | **Not skipped.** A blank line is counted and rejected with `PROPOSAL_ID_INVALID`. |
+| Header | The first non-blank record. Trimmed and lower-cased, so matching is case-insensitive. **Required:** `proposal_id`, `proposal_hash`, `result`. **Optional:** `erp_reference`. Columns may be in any order, and other columns are ignored. |
+| Blank lines | **Skipped**, before the header and between data rows. A record is blank when every field is empty or whitespace. Blank records are not counted in `rows_read` or toward the row limit, but they do count in row numbers (section 3.6). |
 
-If the file is empty or a required column is missing, the import ends `FAILED` with `CONFIRMATION_HEADER_INVALID`.
+If the file is empty, contains only blank records, or a required column is missing, the import ends `FAILED` with
+`CONFIRMATION_HEADER_INVALID`.
 
 ```
 proposal_id;proposal_hash;result;erp_reference
@@ -150,53 +172,75 @@ proposal_id;proposal_hash;result;erp_reference
 
 ### 3.3 Columns
 
-Every cell is trimmed first.
+Every cell is trimmed first. Cells missing at the end of a short row are read as empty strings.
 
 | Column | Rule |
 |---|---|
 | `proposal_id` | Must parse with .NET `Guid.TryParse`. The hyphenated form from the export works. Otherwise the row is rejected with `PROPOSAL_ID_INVALID`. |
 | `proposal_hash` | Compared **exactly** with the stored hash (SQL `=`, so it is case-sensitive). Echo the lower-case value from the export. |
 | `result` | Upper-cased, then it must be `POSTED` or `REJECTED`. Otherwise the row is rejected with `RESULT_INVALID`. |
-| `erp_reference` | Optional, for example the ERP's journal or document number. **It is silently truncated to 200 characters.** An empty value is stored as `NULL`. |
+| `erp_reference` | Optional, for example the ERP's journal or document number. At most **200 characters** after trimming. A longer value rejects the row with `ERP_REFERENCE_TOO_LONG`; it is never truncated. An empty value is stored as `NULL`. |
 
 ### 3.4 Processing and hash binding
 
-For each row, in file order:
+**Phase 1: read and check the whole file.** No proposal is touched in this phase.
 
-1. If `proposal_id` is not a GUID, the row is rejected with `PROPOSAL_ID_INVALID`.
-2. If `result` is not `POSTED` or `REJECTED`, the row is rejected with `RESULT_INVALID`.
-3. Otherwise the row is applied with one conditional update:
+- A file-level defect fails the import (`FAILED`, with `error_code` set) and nothing is applied. The row counters
+  are not set (the API returns them as `null`) and `rejections` is empty. The defects are:
+  - invalid UTF-8 (`CSV_ENCODING_INVALID`);
+  - a CSV syntax or limit error (`CSV_FIELD_TOO_LONG`, `CSV_TOO_MANY_COLUMNS`, `CSV_TOO_MANY_ROWS`,
+    `CSV_UNTERMINATED_QUOTE`);
+  - a missing header or required column (`CONFIRMATION_HEADER_INVALID`);
+  - more than 200,000 non-blank data rows (`TOO_MANY_ROWS`).
+- Each non-blank data row is checked in this order, and the first failure rejects the row:
+  1. `proposal_id` is not a GUID: `PROPOSAL_ID_INVALID`;
+  2. `result` is not `POSTED` or `REJECTED`: `RESULT_INVALID`;
+  3. `erp_reference` is longer than 200 characters: `ERP_REFERENCE_TOO_LONG`;
+  4. the same `proposal_id` already appeared on an earlier row that passed checks 1–3: `DUPLICATE_PROPOSAL`
+     (column `proposal_id`).
 
-   ```sql
-   UPDATE app.posting_proposals
-      SET status = 'POSTING_CONFIRMED' | 'POSTING_REJECTED', erp_reference = NULLIF(@ref,''),
-          confirmed_at = now(), confirmation_import_id = @importId
-    WHERE company_id = @companyId AND id = @proposal_id
-      AND status = 'EXPORTED' AND proposal_hash = @proposal_hash
-   RETURNING export_id
-   ```
+  The hash is not checked in this phase. So if the first row for a proposal has a wrong hash and a later row has
+  the right one, the first row is used and refused in phase 2, and the later row is rejected as `DUPLICATE_PROPOSAL`.
 
-   If no proposal matches, the row is **refused** with **`PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`** (column
-   `proposal_id`), and nothing changes. This covers all of these cases:
+**Phase 2: apply.** Each row that passed phase 1 is applied in file order with one conditional update:
 
-   - the hash differs from the exported hash, for example a stale or edited hash;
-   - the proposal id is unknown or belongs to another company;
-   - the proposal was never exported;
-   - the proposal was **already confirmed or rejected**.
+```sql
+UPDATE app.posting_proposals
+   SET status = 'POSTING_CONFIRMED' | 'POSTING_REJECTED', erp_reference = NULLIF(@ref,''),
+       confirmed_at = now(), confirmation_import_id = @importId
+ WHERE company_id = @companyId AND id = @proposal_id
+   AND status = 'EXPORTED' AND proposal_hash = @proposal_hash
+RETURNING export_id
+```
 
-   `POSTED` sets `POSTING_CONFIRMED`; `REJECTED` sets `POSTING_REJECTED`.
+If no proposal matches, the row is **refused** with **`PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`** (column
+`proposal_id`), and nothing changes. This covers all of these cases:
 
-After all rows, every export that had at least one proposal confirmed by this file is set to
-`CONFIRMATION_IMPORTED`, with `confirmation_import_id` = this import. This happens even if only some of the export's
-proposals were confirmed. A later confirmation import for the same export overwrites `confirmation_import_id`.
+- the hash differs from the exported hash, for example a stale or edited hash;
+- the proposal id is unknown or belongs to another company;
+- the proposal was never exported;
+- the proposal was **already confirmed or rejected**, for example by an earlier confirmation file.
 
-**One row per proposal.** The export has one row per *line*, but the confirmation needs one row per *proposal*. If a
-proposal appears on several rows, the first valid row is applied. Later rows for the same proposal are refused with
-`PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`, because the proposal is no longer `EXPORTED`.
+`POSTED` sets `POSTING_CONFIRMED`; `REJECTED` sets `POSTING_REJECTED`.
+
+Row rejections do not stop the other rows: every valid, matching row is applied even if other rows are rejected.
+Only the file-level defects listed under phase 1 stop the whole file.
+
+**Export status.** After all rows, every export that had at least one proposal updated by this file gets
+`confirmation_import_id` = this import, and its status is recomputed:
+
+- `PARTIALLY_CONFIRMED` if any proposal of that export is still `EXPORTED`;
+- `CONFIRMATION_IMPORTED` if none is, meaning every proposal has an ERP outcome (posted or rejected).
+
+A later confirmation import for the same export overwrites `confirmation_import_id` and recomputes the status, so a
+`PARTIALLY_CONFIRMED` export becomes `CONFIRMATION_IMPORTED` once its last proposal is confirmed or rejected.
+
+**One row per proposal.** The export has one row per *line*, but the confirmation needs one row per *proposal*.
+Repeated rows for a proposal are rejected with `DUPLICATE_PROPOSAL`, as described above.
 
 ### 3.5 Idempotency
 
-- **First valid row wins.** The update only matches while a proposal is `EXPORTED`. Re-importing the same confirmation
+- **First outcome wins.** The update only matches while a proposal is `EXPORTED`. Re-importing the same confirmation
   file changes nothing, and every row is refused with `PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`.
 - **No correction by re-import.** A `REJECTED` cannot be turned into `POSTED`, or the other way round, by importing
   again.
@@ -208,22 +252,31 @@ proposal appears on several rows, the first valid row is applied. Later rows for
 
 | Field | Value |
 |---|---|
-| `rows_read` | Data records read, including blank lines. It stops at the `TOO_MANY_ROWS` row. |
+| `rows_read` | Non-blank data records read, not counting the header. Rejected rows are included. |
 | `rows_accepted` | Rows applied |
-| `rejections` | `{ "row": n, "code": "...", "column": "..." or null }`, at most 1000 entries. `row` is the 1-based data-record number, not counting the header. |
-| `rows_rejected` | Number of stored rejection entries |
-| `status` | `COMPLETED`, `COMPLETED_WITH_REJECTIONS`, or `FAILED` (`CONFIRMATION_HEADER_INVALID`, or a CSV-limit error) |
+| `rows_rejected` | The total number of rejected rows, including any beyond the 1000 that are stored. <!-- depends on import-integrity fix --> |
+| `rejections` | `{ "row": n, "code": "...", "column": "..." or null }`. At most 1000 entries are stored. <!-- depends on import-integrity fix --> Phase 1 rejections come first, in file order, then phase 2 rejections (`PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`), in file order. |
+| `status` | `COMPLETED` if there are no rejections, `COMPLETED_WITH_REJECTIONS` if there are any, `FAILED` for a file-level defect (section 3.4) |
+
+**Row numbers.** `row` counts CSV records with the header as row 1. Skipped blank records after the header are
+counted, so `row` matches the record's position in the file. Blank records before the header are not counted. A
+quoted field that contains a line break is still one record.
 
 ### 3.7 Example (synthetic; the ids and hash must be copied from the export)
 
 ```csv
 proposal_id;proposal_hash;result;erp_reference
 0193f0a0-0001-7000-8000-000000000001;5d2c0a7e4b9f1c3d8e6a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b8c0d2e;POSTED;PK/DEMO/2026/12/0001
+0193f0a0-0001-7000-8000-000000000001;5d2c0a7e4b9f1c3d8e6a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b8c0d2e;POSTED;PK/DEMO/2026/12/0001
 0193f0a0-0001-7000-8000-000000000002;0000000000000000000000000000000000000000000000000000000000000000;POSTED;PK/DEMO/2026/12/0002
 ```
 
-The first row is applied if it matches an exported proposal and its hash. The second row's hash does not match, so it
-is refused with `PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`.
+- Row 2 is applied if it matches an exported proposal and its hash.
+- Row 3 repeats the same proposal and is rejected with `DUPLICATE_PROPOSAL`.
+- Row 4's hash does not match, so it is refused with `PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`.
+
+If row 2 is applied and the export contained only these two proposals, the export becomes `PARTIALLY_CONFIRMED`,
+because the second proposal is still `EXPORTED`.
 
 ---
 
@@ -234,22 +287,23 @@ is refused with `PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`.
 | Confirmation upload size | 1 byte to 200 MiB (`400 FILE_SIZE_INVALID`) | `ImportService.MaxUploadBytes` |
 | Request body / multipart | 206 MiB per request (HTTP 413 above it); multipart 210 MiB; 64 form values | `ConnectEndpoints`, `src/Api/Program.cs` |
 | Upload rate | 30 per minute per user (`429`) | `upload` rate-limit policy |
-| Confirmation rows | 200,000 data rows. Row 200,001 is rejected with `TOO_MANY_ROWS` and processing stops; earlier rows remain applied. | `ProcessConfirmationAsync` |
+| Confirmation rows | 200,000 non-blank data rows. More fail the whole import with `TOO_MANY_ROWS`, and nothing is applied. | `PostingService.MaxConfirmationRows` |
 | Field length | 4096 characters (`CSV_FIELD_TOO_LONG`) | `CsvLimits` |
-| Fields per record | nominal 200. 201 are accepted in practice and 202 are rejected (`CSV_TOO_MANY_COLUMNS`). | `CsvLimits`, `CsvStreamReader` |
-| Records | 2,000,000 including the header (`CSV_TOO_MANY_ROWS`) | `CsvLimits` |
-| `erp_reference` | 200 characters (silently truncated) | `ProcessConfirmationAsync`; the column check is in `0009_workflow_additions.sql` |
-| Stored rejection entries | 1000 | `ProcessConfirmationAsync` |
+| Fields per record | 200 (`CSV_TOO_MANY_COLUMNS`) | `CsvLimits`, `CsvStreamReader` |
+| Records | 2,000,000 including the header and blank records (`CSV_TOO_MANY_ROWS`) | `CsvLimits` |
+| `erp_reference` | 200 characters (`ERP_REFERENCE_TOO_LONG`) | `ProcessConfirmationAsync`; the column check is in `0009_workflow_additions.sql` |
+| Stored rejection entries | 1000; `rows_rejected` still counts all of them <!-- depends on import-integrity fix --> | `ProcessConfirmationAsync`, `DocumentImportProcessor.FinishAsync` |
+| Export amount scale | 2 decimal places (`400 EXPORT_AMOUNT_SCALE`) | `ExportAsync` |
 | Export size | No explicit cap. All eligible proposals go into one file, built in memory. | `ExportAsync` |
 
 ---
 
 ## 5. Behaviour not specified, or worth knowing
 
-- The export's `amount` is rounded to 2 decimals (`Format2`), but the proposal hash uses the full-precision amount. If
-  a source amount had more than 2 decimals, the file would show a rounded value.
-- The line terminator depends on the server OS, unlike `SafeCsvWriter`, which always writes CRLF.
+- The proposal hash uses the full-precision amount, while the file shows 2 decimals. Because of the scale check,
+  the two can differ only in trailing zeros (for example `100.000` in the hash input and `100.00` in the file).
 - The confirmation does not check the `format` or `export_id` columns, even if they are present. It is not tied to a
-  specific export: a proposal from any export of the company can be confirmed.
-- Whether the ERP must confirm every proposal of an export is not enforced. An export is marked
-  `CONFIRMATION_IMPORTED` after one matching row.
+  specific export: one file can confirm proposals from several exports of the company, and each affected export's
+  status is recomputed.
+- A UTF-16 file **without** a BOM is not detected as an encoding error. Its NUL bytes are valid UTF-8, so it decodes
+  to text that does not match the header names and fails with `CONFIRMATION_HEADER_INVALID`.
