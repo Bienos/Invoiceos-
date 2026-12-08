@@ -124,6 +124,9 @@ public static class GatewayDapper
     public static void Ensure()
     {
         if (Interlocked.Exchange(ref _done, 1) == 1) return;
+        // Gateway queries map snake_case columns onto records. Set here explicitly: a gateway runs as its own process and must not depend
+        // on the API/Worker infrastructure having configured Dapper (in tests they share a process, which once hid this).
+        DefaultTypeMap.MatchNamesWithUnderscores = true;
         SqlMapper.AddTypeHandler(new DateTimeOffsetHandler());
         SqlMapper.AddTypeHandler(new NullableDateTimeOffsetHandler());
         SqlMapper.AddTypeHandler(new DateOnlyHandler());

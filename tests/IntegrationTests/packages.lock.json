@@ -651,6 +651,13 @@
           "Npgsql": "[10.0.4, )"
         }
       },
+      "invoiceos.worker": {
+        "type": "Project",
+        "dependencies": {
+          "InvoiceOS.Infrastructure": "[1.0.0, )",
+          "Microsoft.Extensions.Hosting": "[10.0.15, )"
+        }
+      },
       "ksef.client": {
         "type": "Project",
         "dependencies": {

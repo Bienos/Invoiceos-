@@ -18,7 +18,16 @@ public sealed class WorkerLoopOptions
 /// job is re-claimed with a higher fencing token (stale writers are rejected by the database).</summary>
 public sealed class WorkerLoop(JobRunner runner, JobScheduler scheduler, IOptions<WorkerLoopOptions> options, ILogger<WorkerLoop> log) : BackgroundService
 {
-    private readonly string _workerId = $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}"[..Math.Min(100, Environment.MachineName.Length + 50)];
+    private readonly string _workerId = CreateWorkerId(Environment.MachineName, Environment.ProcessId, Guid.NewGuid());
+
+    /// <summary>Lease owner id: host, process and a random suffix, at most 100 characters (the random suffix is always kept so ids stay unique
+    /// when containers share host names or PIDs, e.g. PID 1 in every container).</summary>
+    internal static string CreateWorkerId(string machineName, int processId, Guid instance)
+    {
+        var suffix = $":{processId}:{instance:N}";
+        var host = machineName.Length > 100 - suffix.Length ? machineName[..(100 - suffix.Length)] : machineName;
+        return host + suffix;
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

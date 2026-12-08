@@ -7,6 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Infrastructure/InvoiceOS.Infrastructure.csproj" />
     <ProjectReference Include="../../src/Api/InvoiceOS.Api.csproj" />
+    <ProjectReference Include="../../src/Worker/InvoiceOS.Worker.csproj" Aliases="workerhost" /><!-- alias: both hosts declare a top-level Program -->
     <ProjectReference Include="../../src/KsefGatewayCore/InvoiceOS.KsefGatewayCore.csproj" />
   </ItemGroup>
   <ItemGroup>

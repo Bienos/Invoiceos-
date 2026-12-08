@@ -1,20 +1,145 @@
-# Disposable local synthetic data only. Do not use in production.
+# InvoiceOS local stack — disposable SYNTHETIC data only. Never point it at real KSeF credentials or customer data.
+# Every secret below is a fixed, public, local-only value: it protects nothing and must never be reused anywhere else.
+# (The 256-bit keys are base64 of readable ASCII such as "synthetic-local-master-key------".)
+#
+#   docker compose -f infra/local/compose.yaml up --build        # http://localhost:8080 (login via Keycloak, TOTP required)
+#
+# Users (password "Synthetic-Local-Only-1!", TOTP secrets in keycloak/invoiceos-local-realm.json — synthetic):
+#   wlasciciel@example.test, ksiegowy@example.test, weryfikator@example.test; nowy@example.test must enrol TOTP at first login.
+# Only the InvoiceOS DEMO KSeF simulator is enabled; MF TEST/PROD are not reachable from this stack.
+name: invoiceos-local
+
+x-dotnet: &dotnet
+  restart: "no"
+  read_only: true
+  tmpfs: ["/tmp"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+
+x-platform: &platform
+  Platform__StorageRoot: /data/blobs
+  Platform__LocalMasterKey: "c3ludGhldGljLWxvY2FsLW1hc3Rlci1rZXktLS0tLS0="
+  Platform__LocalMasterKeyRef: "local:synthetic-1"
+  Platform__DemoPaymentSecret: "whsec_synthetic_local_only_not_a_secret"
+  Gateways__ReadBaseUrl: "http://gateway-read:8080/"
+  Gateways__WriteBaseUrl: "http://gateway-write:8080/"
+  Gateways__ReadSecret: "synthetic-local-read-gateway-hmac-0000000001"
+  Gateways__WriteSecret: "synthetic-local-write-gateway-hmac-000000001"
+
 services:
   postgres:
-    image: postgres:17-alpine # dev-only tag; pin reviewed digest before shared CI or release
+    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
     environment:
-      POSTGRES_DB: invoiceos_dev
-      POSTGRES_USER: invoiceos_dev_bootstrap
+      POSTGRES_DB: invoiceos
+      POSTGRES_USER: invoiceos_bootstrap
       POSTGRES_PASSWORD: synthetic-local-only-not-a-secret
-    ports:
-      - "127.0.0.1:55432:5432"
-    volumes:
-      - invoiceos_synthetic_pg:/var/lib/postgresql/data
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: ["pg:/var/lib/postgresql/data"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U invoiceos_dev_bootstrap -d invoiceos_dev"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -U invoiceos_bootstrap -d invoiceos"]
+      interval: 3s
       timeout: 3s
-      retries: 12
+      retries: 30
     restart: "no"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007
+    command: ["start-dev", "--import-realm", "--http-port=8080"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: synthetic-local-admin
+      # Browser-facing issuer; the API reaches Keycloak over the compose network (dynamic back-channel URLs).
+      KC_HOSTNAME: "http://localhost:8081"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    ports: ["127.0.0.1:8081:8080"]
+    volumes: ["./keycloak:/opt/keycloak/data/import:ro"]
+    restart: "no"
+
+  db-roles:
+    <<: *dotnet
+    image: invoiceos/migrator:local
+    build: { context: ../.., dockerfile: deploy/Dockerfile, target: migrator }
+    command: ["bootstrap-roles"]
+    environment:
+      Bootstrap__AdminConnectionString: "Host=postgres;Database=invoiceos;Username=invoiceos_bootstrap;Password=synthetic-local-only-not-a-secret;Gss Encryption Mode=Disable"
+      Bootstrap__Passwords__Owner: synthetic-owner-local-0001
+      Bootstrap__Passwords__App: synthetic-app-local-000001
+      Bootstrap__Passwords__Worker: synthetic-worker-local-001
+      Bootstrap__Passwords__GatewayRead: synthetic-gwread-local-001
+      Bootstrap__Passwords__GatewayWrite: synthetic-gwwrite-local-01
+      Bootstrap__Passwords__Simulator: synthetic-sim-local-000001
+    depends_on: { postgres: { condition: service_healthy } }
+
+  migrate:
+    <<: *dotnet
+    image: invoiceos/migrator:local
+    command: ["migrate"]
+    environment:
+      Database__Owner: "Host=postgres;Database=invoiceos;Username=invoiceos_owner;Password=synthetic-owner-local-0001;Gss Encryption Mode=Disable"
+    depends_on: { db-roles: { condition: service_completed_successfully } }
+
+  gateway-read:
+    <<: *dotnet
+    image: invoiceos/gateway-read:local
+    build: { context: ../.., dockerfile: deploy/Dockerfile, target: gateway-read }
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Gateway__Database: "Host=postgres;Database=invoiceos;Username=invoiceos_gw_read;Password=synthetic-gwread-local-001;Gss Encryption Mode=Disable"
+      Gateway__SimulatorDatabase: "Host=postgres;Database=invoiceos;Username=invoiceos_sim;Password=synthetic-sim-local-000001;Gss Encryption Mode=Disable"
+      Gateway__HmacSecret: "synthetic-local-read-gateway-hmac-0000000001"
+      Gateway__CredentialKeys__local-r1: "c3ludGhldGljLWxvY2FsLWd3LXJlYWQtc2VhbC0tLS0="
+      Gateway__ActiveCredentialKeyRef: local-r1
+      Gateway__AllowedEnvironments__0: DEMO
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  gateway-write:
+    <<: *dotnet
+    image: invoiceos/gateway-write:local
+    build: { context: ../.., dockerfile: deploy/Dockerfile, target: gateway-write }
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Gateway__Database: "Host=postgres;Database=invoiceos;Username=invoiceos_gw_write;Password=synthetic-gwwrite-local-01;Gss Encryption Mode=Disable"
+      Gateway__SimulatorDatabase: "Host=postgres;Database=invoiceos;Username=invoiceos_sim;Password=synthetic-sim-local-000001;Gss Encryption Mode=Disable"
+      Gateway__HmacSecret: "synthetic-local-write-gateway-hmac-000000001"
+      Gateway__CredentialKeys__local-w1: "c3ludGhldGljLWxvY2FsLWd3LXdyaXRlLXNlYWwtLS0="
+      Gateway__ActiveCredentialKeyRef: local-w1
+      Gateway__AllowedEnvironments__0: DEMO
+      Gateway__ReleaseAllowsProductionSends: "false"
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  worker:
+    <<: *dotnet
+    image: invoiceos/worker:local
+    build: { context: ../.., dockerfile: deploy/Dockerfile, target: worker }
+    environment:
+      <<: *platform
+      DOTNET_ENVIRONMENT: Development
+      Database__Worker: "Host=postgres;Database=invoiceos;Username=invoiceos_worker;Password=synthetic-worker-local-001;Gss Encryption Mode=Disable"
+    volumes: ["blobs:/data/blobs"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  api:
+    <<: *dotnet
+    image: invoiceos/api:local
+    build: { context: ../.., dockerfile: deploy/Dockerfile, target: api }
+    environment:
+      <<: *platform
+      ASPNETCORE_ENVIRONMENT: Development
+      Database__App: "Host=postgres;Database=invoiceos;Username=invoiceos_app;Password=synthetic-app-local-000001;Gss Encryption Mode=Disable"
+      Auth__Mode: Oidc
+      Auth__Authority: "http://keycloak:8080/realms/invoiceos-local"
+      Auth__ClientId: invoiceos-local
+      Auth__ClientSecret: synthetic-local-oidc-client-secret-not-for-prod
+      Auth__RequireHttpsMetadata: "false"
+      Auth__RequireMfa: "true"
+      Auth__SecureCookies: "false"
+      Auth__PublicOrigin: "http://localhost:8080"
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["blobs:/data/blobs"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      keycloak: { condition: service_started }
+
 volumes:
-  invoiceos_synthetic_pg:
+  pg: {}
+  blobs: {}
