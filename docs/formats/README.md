@@ -58,9 +58,17 @@ The kinds `ERP_NEUTRAL`, `BANK_CSV`, `BANK_CAMT053`, `ORDERS_CSV` and `POSTING_C
    | counts | `rowsRead`, `rowsAccepted`, `rowsRejected` |
    | `rejections` | A **string** containing the JSON array `[{row, code, column}]` (`ImportJobDto.Rejections` is `rejections::text`). Values are never included. |
 
-   **`rowsRejected` is the number of stored rejection entries, and at most 1000 entries are stored.**
+   At most 1000 rejection entries are stored. For `ERP_NEUTRAL`, `BANK_CSV` and `BANK_CAMT053`, `rowsRejected` counts
+   **every** rejected row or entry, so `rowsRead = rowsAccepted + rowsRejected` even when more than 1000 were rejected.
+   For `ORDERS_CSV` and `POSTING_CONFIRMATION`, `rowsRejected` is still the number of stored rejection entries (at most
+   1000).
 4. **Failures.**
-   - **Domain errors** (`CSV_*`, `MANIFEST_*`, `XML_REJECTED`, ...) fail the import with that code.
+   - **Domain errors** (`CSV_*`, `MANIFEST_*`, `XML_REJECTED`, ...) fail the import with that code, once, without a
+     retry. Malformed manifests, invalid encodings and malformed CAMT dates are domain errors or entry issues, never
+     unexpected exceptions.
+   - **ERP failure atomicity.** A failed `ERP_NEUTRAL` import leaves no snapshot and no documents: everything it wrote
+     is rolled back to a savepoint, and only the `FAILED` import row and its audit entry remain
+     ([erp-neutral-v1.md §4](erp-neutral-v1.md#file-level-errors)).
    - **Unexpected exceptions** are retried. After the last attempt the import ends `FAILED` with
      `UNEXPECTED_<EXCEPTIONTYPE>`.
 
@@ -69,8 +77,14 @@ All CSV imports use `CsvStreamReader`. Its rules are described in
 
 - RFC 4180-style quoting;
 - LF, CRLF or a lone CR ends a record;
-- limits from `CsvLimits`: 4096 characters per field, 200 fields per record (201 accepted in practice), and 2,000,000
+- limits from `CsvLimits`: 4096 characters per field, 200 fields per record (201 are rejected), and 2,000,000
   records.
+
+ERP and bank CSV files are decoded as strict UTF-8 (`StrictUtf8TextReader`): one UTF-8 BOM is allowed; invalid UTF-8,
+UTF-16/UTF-32 and NUL characters fail with `CSV_ENCODING_INVALID`. Amounts stored in `numeric(18,2)` columns
+(ERP and manual FA(3) XML document totals, bank transaction amounts) are never rounded: values with more than 2
+significant decimal places or beyond `9999999999999999.99` are rejected (`AMOUNT_SCALE_EXCEEDED` /
+`AMOUNT_OUT_OF_RANGE`, bank: `BANK_AMOUNT_SCALE_EXCEEDED` / `BANK_AMOUNT_OUT_OF_RANGE`).
 
 Upload limits for the import endpoint:
 
