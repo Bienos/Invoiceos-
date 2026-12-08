@@ -5,10 +5,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Api/InvoiceOS.Api.csproj" />
-    <ProjectReference Include="../../src/Worker/InvoiceOS.Worker.csproj" />
-    <ProjectReference Include="../../src/KsefReadGateway/InvoiceOS.KsefReadGateway.csproj" />
-    <ProjectReference Include="../../src/KsefWriteGateway/InvoiceOS.KsefWriteGateway.csproj" />
+    <ProjectReference Include="../../src/Infrastructure/InvoiceOS.Infrastructure.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" />

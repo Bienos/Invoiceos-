@@ -14,7 +14,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 |----|-------|-------|
 | WP1 | Solution skeleton, pinned deps, SDK build | done (this commit) |
 | WP2 | Domain core + unit tests | done for current domain surface (92 tests green) |
-| WP3 | SQL schema, roles, FORCE RLS, outbox/jobs/fencing, audit chain, encrypted storage, integration tests | next |
+| WP3 | SQL schema, roles, FORCE RLS, outbox/jobs/fencing, audit chain, encrypted storage, integration tests | done (19 integration tests green on real PostgreSQL 17) |
 | WP4 | API/BFF (OIDC cookie + CSRF), authz, endpoints, OpenAPI | pending |
 | WP5 | Worker, KSeF read/write gateways (SDK adapters + DEMO simulator) | pending |
 | WP6 | React Polish UI | pending |
@@ -34,6 +34,19 @@ Covered by these tests:
 - Rules: validation against chart, balance, unknown fields, same-priority conflict, missing/inconsistent totals abstain, simulation diff + gold precision + deterministic report hash, automation policy defaults to review.
 - Common: Polish calendar (Easter, Wigilia from 2025), MF offline24 example (2025-07-08 + failure 07-09..07-12 → 2025-07-22), emergency reset/total failure, NIP checksum + synthetic NIP prefix 99, Money currency safety, strict decimals, numbering series, recurring occurrence keys, submission state machine (no blind resend), HWM cursor continuation, backoff, AI output guard (strict JSON, chart-bound, injection, abstain), redaction, AI vs rule baseline, entitlements (read/export never blocked).
 
+Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
+```
+cd tests/IntegrationTests && dotnet build && dotnet run --no-build   # Total: 19, Errors: 0, Failed: 0 (both Testcontainers and external modes)
+```
+Covered: migrations recorded + checksummed + idempotent re-run; runtime roles not superuser/BYPASSRLS; every app table has RLS and all tenant
+tables FORCE it; cross-tenant read/write/spoofed company ids blocked; ungranted company invisible inside the same tenant; no context = no rows;
+context does not leak across pooled transactions (single-connection pool); immutable originals/audit for runtime and owner roles; gateway-only
+credential access with purpose + revocation epoch checks; SQL role ceiling = domain role ceiling; grant ceiling enforced; membership revocation
+cascades to grants and principal context immediately; audit hash chain verifies and detects tampering; outbox atomic with business transaction;
+idempotent enqueue; lease expiry + fencing token rejects stale worker; retry/backoff/dead-letter; per-company fairness and per-kind limits;
+kill switch, requester revocation and connection epoch stop running jobs; cross-tenant fence mismatch; envelope-encrypted object storage
+(chunked AES-GCM bound to tenant/company/object) with roundtrip, no plaintext at rest, cross-tenant not-found, swap and bit-flip detection.
+
 ## Unavailable integrations / external blockers
 - KSeF TEST/DEMO/PROD credentials (certificate/token, NIP context): not available; live KSeF calls not executed. Real adapters to be built on the official SDK; DEMO simulator used for workflow tests, labelled DEMO.
 - Payment provider: no sandbox credentials authorised; hosted-payment adapter will be built against the documented webhook signature scheme and tested with synthetic signed payloads only.
@@ -41,4 +54,5 @@ Covered by these tests:
 - Tax treatments / rule templates: require qualified accountant approval before use with real data.
 
 ## Next work
-WP3: migrations (`db/migrations/*.sql`), owner/migrator/app/worker/gateway roles, FORCE RLS with transaction-local `app.tenant_id`, jobs-as-outbox with lease + fencing, append-only hash-chained audit, envelope-encrypted object storage, Testcontainers integration tests (cross-tenant, revocation, fencing).
+WP4: API/BFF (OIDC + cookie session + CSRF, DevAuth for local only and fail-closed in Production), principal resolution per request,
+feature services for every module (Connect, Guard, Bank, Automate, Billing, Commercial, Security/Audit), OpenAPI document.

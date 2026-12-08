@@ -11,6 +11,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Database/Migrations/*.sql" LogicalName="InvoiceOS.Migrations.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Database/bootstrap_roles.sql" LogicalName="InvoiceOS.Bootstrap.bootstrap_roles.sql" />
   </ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="InvoiceOS.IntegrationTests" /></ItemGroup>
 </Project>
