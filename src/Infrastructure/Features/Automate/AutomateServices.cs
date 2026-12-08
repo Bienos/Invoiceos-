@@ -469,8 +469,10 @@ public sealed class PostingService(ObjectStorage storage, SubscriptionService su
         var coverage = await ReconRunProcessor.KsefCoverageAsync(s, companyId, p.PeriodTo);
         var docs = (await s.QueryAsync<(Guid Id, string Json, bool OpenFindings)>("""
             SELECT d.id, d.normalized::text,
-                   EXISTS (SELECT 1 FROM app.findings f WHERE f.tenant_id = d.tenant_id AND f.company_id = d.company_id AND f.review_status IN ('OPEN','IN_REVIEW','REOPENED')
-                             AND (f.ksef_record_ids @> ARRAY[d.id::text] OR f.erp_record_ids @> ARRAY[d.id::text]))
+                   EXISTS (SELECT 1 FROM app.finding_document_links l
+                             JOIN app.findings f ON f.tenant_id = l.tenant_id AND f.company_id = l.company_id AND f.id = l.finding_id
+                             WHERE l.tenant_id = d.tenant_id AND l.company_id = d.company_id AND l.document_id = d.id
+                               AND f.review_status IN ('OPEN','IN_REVIEW','REOPENED'))
             FROM app.documents d WHERE d.company_id = @companyId AND d.source IN ('KSEF','MANUAL_XML') AND d.issue_date BETWEEN @from AND @to
             """, new { companyId, from = p.PeriodFrom, to = p.PeriodTo })).ToList();
         var current = (await s.QueryAsync<(Guid Id, Guid DocumentId, string Mode, string Hash, string Status)>("""

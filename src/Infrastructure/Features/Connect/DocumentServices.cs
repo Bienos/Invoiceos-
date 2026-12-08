@@ -47,8 +47,10 @@ public sealed class DocumentService(ObjectStorage storage)
         var rows = (await s.QueryAsync<DocumentListItem>("""
             SELECT d.id, d.source, d.ksef_number, d.invoice_number, d.document_type, d.direction, d.issuer_nip, d.issuer_name, d.buyer_nip, d.buyer_name,
                    d.issue_date, d.currency, d.gross_total, d.gross_status, d.posting_state, d.out_of_ksef_scope, d.is_demo, d.ingested_at,
-                   (SELECT count(*)::int FROM app.findings f WHERE f.tenant_id = d.tenant_id AND f.company_id = d.company_id
-                      AND f.review_status IN ('OPEN','IN_REVIEW','REOPENED') AND (f.ksef_record_ids @> ARRAY[d.id::text] OR f.erp_record_ids @> ARRAY[d.id::text])) AS open_findings
+                   (SELECT count(*)::int FROM app.finding_document_links l
+                      JOIN app.findings f ON f.tenant_id = l.tenant_id AND f.company_id = l.company_id AND f.id = l.finding_id
+                      WHERE l.tenant_id = d.tenant_id AND l.company_id = d.company_id AND l.document_id = d.id
+                        AND f.review_status IN ('OPEN','IN_REVIEW','REOPENED')) AS open_findings
             FROM app.documents d
             WHERE d.tenant_id = app.tenant_id() AND d.company_id = @companyId
               AND (@source::text IS NULL OR d.source = @source)
@@ -87,11 +89,11 @@ public sealed class DocumentService(ObjectStorage storage)
             LEFT JOIN app.objects o ON o.tenant_id = d.tenant_id AND o.company_id = d.company_id AND o.id = d.original_object_id
             WHERE d.company_id = @companyId AND d.id = @id
             """, new { companyId, id });
-        var idText = id.ToString();
         var findings = (await s.QueryAsync<RelatedFinding>("""
-            SELECT id, code, severity, review_status, reason_code FROM app.findings
-            WHERE company_id = @companyId AND (ksef_record_ids @> ARRAY[@idText] OR erp_record_ids @> ARRAY[@idText]) ORDER BY updated_at DESC LIMIT 50
-            """, new { companyId, idText })).ToList();
+            SELECT f.id, f.code, f.severity, f.review_status, f.reason_code FROM app.finding_document_links l
+            JOIN app.findings f ON f.tenant_id = l.tenant_id AND f.company_id = l.company_id AND f.id = l.finding_id
+            WHERE l.company_id = @companyId AND l.document_id = @id ORDER BY f.updated_at DESC LIMIT 50
+            """, new { companyId, id })).ToList();
         var payments = (await s.QueryAsync<RelatedPayment>("""
             SELECT l.id AS link_id, l.transaction_id, t.booking_date, l.allocated_amount, t.currency, l.status FROM app.payment_links l
             JOIN app.bank_transactions t ON t.tenant_id = l.tenant_id AND t.company_id = l.company_id AND t.id = l.transaction_id
