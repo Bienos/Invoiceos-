@@ -93,6 +93,9 @@ public static class AuthSetup
                     var mfa = amr.Any(a => o.MfaAmrValues.Contains(a, StringComparer.OrdinalIgnoreCase));
                     if (o.RequireMfa && !mfa) { ctx.Fail("MFA_REQUIRED"); return; }
                     if (string.IsNullOrEmpty(sub)) { ctx.Fail("IDENTITY_INVALID"); return; }
+                    // Invitations are bound to an e-mail address, so only provider-verified addresses are accepted.
+                    if (!string.Equals(p.FindFirstValue("email_verified"), "true", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(p.FindFirstValue("email")))
+                    { ctx.Fail("EMAIL_NOT_VERIFIED"); return; }
                     var identity = ctx.HttpContext.RequestServices.GetRequiredService<IdentityService>();
                     var (uid, disabled) = await identity.EnsureUserAsync(iss, sub, p.FindFirstValue("email") ?? "", p.FindFirstValue("name") ?? "", ctx.HttpContext.RequestAborted);
                     if (disabled) { ctx.Fail("USER_DISABLED"); return; }
@@ -101,7 +104,7 @@ public static class AuthSetup
                 x.Events.OnRemoteFailure = ctx =>
                 {
                     ctx.HandleResponse();
-                    var code = ctx.Failure?.Message is "MFA_REQUIRED" or "USER_DISABLED" ? ctx.Failure.Message : "LOGIN_FAILED";
+                    var code = ctx.Failure?.Message is "MFA_REQUIRED" or "USER_DISABLED" or "EMAIL_NOT_VERIFIED" ? ctx.Failure.Message : "LOGIN_FAILED";
                     ctx.Response.Redirect("/login?error=" + code);
                     return Task.CompletedTask;
                 };

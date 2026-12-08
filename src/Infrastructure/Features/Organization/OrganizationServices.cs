@@ -167,6 +167,10 @@ public sealed class OfficeService(Db db, TenantKeyRing keys, TimeProvider time)
             return await db.RunSystemAsync(async (c, tx) => await c.ExecuteScalarAsync<Guid>(new CommandDefinition(
                 "SELECT app.accept_invitation(@hash, @userId)", new { hash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)), userId }, tx, cancellationToken: ct)), ct);
         }
+        catch (PostgresException e) when (e.MessageText == "INVITATION_EMAIL_MISMATCH")
+        {
+            throw new AppException(AppErrorKind.Forbidden, e.MessageText, "Zaproszenie wysłano na inny adres e-mail. Zaloguj się kontem, na które przyszło zaproszenie.");
+        }
         catch (PostgresException e) when (e.MessageText.StartsWith("INVITATION_", StringComparison.Ordinal))
         {
             throw AppException.Conflict(e.MessageText, e.MessageText == "INVITATION_ALREADY_MEMBER" ? "Jesteś już członkiem tego biura." : "Zaproszenie jest nieprawidłowe lub wygasło.");

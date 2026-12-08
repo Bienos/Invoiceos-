@@ -32,13 +32,23 @@ builder.Services.ConfigureHttpJsonOptions(j =>
     j.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.Never;
     j.SerializerOptions.MaxDepth = 32;
 });
-builder.Services.AddOpenApi("v1", o => o.AddDocumentTransformer((doc, _, _) =>
+builder.Services.AddOpenApi("v1", o =>
 {
-    doc.Info.Title = "InvoiceOS API";
-    doc.Info.Version = "drop-one";
-    doc.Info.Description = "Same-origin BFF API. Cookie session + X-XSRF-TOKEN header for state-changing requests.";
-    return Task.CompletedTask;
-}));
+    o.AddDocumentTransformer((doc, _, _) =>
+    {
+        doc.Info.Title = "InvoiceOS API";
+        doc.Info.Version = "drop-one";
+        doc.Info.Description = "Same-origin BFF API. Cookie session + X-XSRF-TOKEN header for state-changing requests. Monetary values are JSON numbers " +
+            "with an exact decimal representation (format: decimal); clients display them and send them back verbatim and never compute money with floating point.";
+        return Task.CompletedTask;
+    });
+    o.AddSchemaTransformer((schema, ctx, _) =>
+    {
+        var t = ctx.JsonTypeInfo.Type;
+        if (t == typeof(decimal) || t == typeof(decimal?)) schema.Format = "decimal";
+        return Task.CompletedTask;
+    });
+});
 builder.Services.Configure<ForwardedHeadersOptions>(f =>
 {
     f.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;

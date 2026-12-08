@@ -37,10 +37,13 @@ public sealed record AccessContext
     public bool HasOffice(Permission permission) => (OfficePermissions & permission) == permission;
 
     /// <summary>Throws unless the principal holds <paramref name="permission"/> on <paramref name="companyId"/>. Not-granted and
-    /// non-existent companies produce the same error so existence is not disclosed.</summary>
+    /// non-existent companies produce the same error so existence is not disclosed; a visible company with a missing permission is a 403.</summary>
     public void Require(Guid companyId, Permission permission)
     {
-        if (!Has(companyId, permission)) throw new AppException(AppErrorKind.NotFoundOrForbidden, "COMPANY_ACCESS_DENIED", "Brak dostępu do firmy lub operacji.");
+        if (Has(companyId, permission)) return;
+        if (Companies.ContainsKey(companyId))
+            throw new AppException(AppErrorKind.Forbidden, "PERMISSION_DENIED", "Nie masz uprawnienia do tej operacji w tej firmie.");
+        throw new AppException(AppErrorKind.NotFoundOrForbidden, "COMPANY_ACCESS_DENIED", "Brak dostępu do firmy lub operacji.");
     }
 
     public void RequireWritable(Guid companyId, Permission permission)
