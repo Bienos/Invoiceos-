@@ -147,8 +147,8 @@ public sealed class BankService
     /// <summary>Runs the deterministic matcher over transactions not yet decided. Bounded per call.</summary>
     public static async Task<BankMatchSummary> MatchAsync(DbSession s, Guid companyId, int maxTransactions = 5000)
     {
-        var txRows = (await s.QueryAsync<(Guid Id, string Ref, DateOnly Date, decimal Amount, string Currency, string? Name, string? Text, bool Reversal)>("""
-            SELECT id, bank_ref, booking_date, amount, currency, counterparty_name, remittance_text, is_reversal FROM app.bank_transactions
+        var txRows = (await s.QueryAsync<(Guid Id, string Ref, DateOnly Date, decimal Amount, string Currency, string? Name, string? Text, bool Reversal, string[] EndToEnd)>("""
+            SELECT id, bank_ref, booking_date, amount, currency, counterparty_name, remittance_text, is_reversal, end_to_end_ids FROM app.bank_transactions
             WHERE company_id = @companyId AND match_status IN ('UNMATCHED','NO_CANDIDATE') ORDER BY booking_date, id LIMIT @maxTransactions
             """, new { companyId, maxTransactions })).ToList();
         if (txRows.Count == 0) return new BankMatchSummary(0, 0, 0, 0);
@@ -165,7 +165,10 @@ public sealed class BankService
             .Select(i => new OpenItem(i.Id.ToString(), i.Direction == "OUTGOING" ? OpenItemKind.Receivable : OpenItemKind.Payable, i.Number!, i.Ksef, i.Gross,
                 CurrencyCode.Parse(i.Currency), i.Allocated)).ToList();
         var byRef = txRows.ToDictionary(t => t.Id.ToString(), t => t);
-        var matches = PaymentMatcher.Match(txRows.Select(t => new BankTransaction(t.Id.ToString(), t.Date, t.Amount, CurrencyCode.Parse(t.Currency), t.Name, null, t.Text, null, t.Reversal)), open);
+        // The matcher reads references from the transaction text: end-to-end ids (set by the payer, often the invoice number) are
+        // appended to the remittance text so that a payment identified only by its end-to-end id can still be matched.
+        var matches = PaymentMatcher.Match(txRows.Select(t => new BankTransaction(t.Id.ToString(), t.Date, t.Amount, CurrencyCode.Parse(t.Currency), t.Name, null,
+            MatchText(t.Text, t.EndToEnd), t.EndToEnd, t.Reversal)), open);
         int proposed = 0, review = 0, none = 0;
         var linkTx = new List<Guid>(); var linkDoc = new List<Guid>(); var linkAmt = new List<decimal>(); var linkBasis = new List<string>();
         var stTx = new List<Guid>(); var stStatus = new List<string>(); var stReason = new List<string>();
@@ -197,6 +200,9 @@ public sealed class BankService
             """, new { companyId, ids = stTx.ToArray(), sts = stStatus.ToArray(), reasons = stReason.ToArray() });
         return new BankMatchSummary(txRows.Count, proposed, review, none);
     }
+
+    internal static string? MatchText(string? remittance, string[]? endToEndIds) =>
+        endToEndIds is not { Length: > 0 } ? remittance : string.Join(' ', new[] { remittance }.Concat(endToEndIds).Where(v => !string.IsNullOrEmpty(v)));
 
     public async Task<BankMatchSummary> RematchAsync(DbSession s, Guid companyId)
     {
@@ -251,41 +257,53 @@ public sealed class BankImportProcessor(ObjectStorage storage)
             reason = blocking.Count == 0 ? "SINGLE_ACCOUNT_STATEMENT_COMPLETENESS_NOT_DECLARED" : "ENTRIES_REJECTED",
             count = parsed.Transactions.Count, obj = imp.FileObjectId, format = parsed.Format, by = job.RequestedBy,
         });
-        var statementId = Guid.CreateVersion7();
-        await s.ExecuteAsync("""
-            INSERT INTO app.bank_statements (tenant_id, company_id, id, snapshot_id, format, account_iban_masked, account_iban_sha256, transaction_count)
-            VALUES (app.tenant_id(), @companyId, @statementId, @snapshot, @format, @masked, @ibanHash, @count)
-            """, new
+        long inserted = 0;
+        // One bank_statements row per statement (camt.053 Stmt), each with its own account; transactions reference their statement.
+        foreach (var section in parsed.Statements)
         {
-            companyId, statementId, snapshot, format = parsed.Format, masked = parsed.AccountIban is null ? null : BankService.MaskAccount(parsed.AccountIban),
-            ibanHash = parsed.AccountIban is null ? null : System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(parsed.AccountIban.ToUpperInvariant())),
-            count = parsed.Transactions.Count,
-        });
-        var tx = parsed.Transactions;
-        var inserted = await s.ExecuteAsync("""
-            INSERT INTO app.bank_transactions (tenant_id, company_id, statement_id, bank_ref, booking_date, amount, currency, counterparty_name,
-              counterparty_account_masked, remittance_text, is_reversal)
-            SELECT app.tenant_id(), @companyId, @statementId, u.ref, u.d, u.amt, u.cur, u.name, u.acct, u.txt, u.rev
-            FROM unnest(@refs, @dates, @amts, @curs, @names, @accts, @txts, @revs) AS u(ref, d, amt, cur, name, acct, txt, rev)
-            ON CONFLICT (tenant_id, company_id, bank_ref, booking_date, amount, currency) DO NOTHING
-            """, new
-        {
-            companyId, statementId,
-            refs = tx.Select(t => Clip(t.ExternalRef, 200)!).ToArray(),
-            dates = tx.Select(t => t.BookingDate).ToArray(),
-            amts = tx.Select(t => t.Amount).ToArray(),
-            curs = tx.Select(t => t.Currency.Value).ToArray(),
-            names = tx.Select(t => Clip(t.CounterpartyName, 200)).ToArray(),
-            accts = tx.Select(t => t.CounterpartyAccount is null ? null : BankService.MaskAccount(t.CounterpartyAccount)).ToArray(),
-            txts = tx.Select(t => Clip(t.RemittanceText, 1000)).ToArray(),
-            revs = tx.Select(t => t.Reversal).ToArray(),
-        });
-        var duplicates = tx.Count - inserted;
+            var statementId = Guid.CreateVersion7();
+            var iban = section.AccountIban;
+            await s.ExecuteAsync("""
+                INSERT INTO app.bank_statements (tenant_id, company_id, id, snapshot_id, format, account_iban_masked, account_iban_sha256, transaction_count)
+                VALUES (app.tenant_id(), @companyId, @statementId, @snapshot, @format, @masked, @ibanHash, @count)
+                """, new
+            {
+                companyId, statementId, snapshot, format = parsed.Format, masked = iban is null ? null : BankService.MaskAccount(iban),
+                ibanHash = iban is null ? null : System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(iban.ToUpperInvariant())),
+                count = section.Transactions.Count,
+            });
+            var tx = section.Transactions;
+            if (tx.Count == 0) continue;
+            // Reference and remittance lengths are validated by the parsers (BANK_REF_INVALID, BANK_REMITTANCE_TOO_LONG): nothing is truncated.
+            inserted += await s.ExecuteAsync("""
+                INSERT INTO app.bank_transactions (tenant_id, company_id, statement_id, bank_ref, booking_date, amount, currency, counterparty_name,
+                  counterparty_account_masked, remittance_text, is_reversal, end_to_end_ids)
+                SELECT app.tenant_id(), @companyId, @statementId, u.ref, u.d, u.amt, u.cur, u.name, u.acct, u.txt, u.rev,
+                       ARRAY(SELECT jsonb_array_elements_text(u.e2e::jsonb))
+                FROM unnest(@refs, @dates, @amts, @curs, @names, @accts, @txts, @revs, @e2es) AS u(ref, d, amt, cur, name, acct, txt, rev, e2e)
+                ON CONFLICT (tenant_id, company_id, bank_ref, booking_date, amount, currency) DO NOTHING
+                """, new
+            {
+                companyId, statementId,
+                refs = tx.Select(t => t.ExternalRef).ToArray(),
+                dates = tx.Select(t => t.BookingDate).ToArray(),
+                amts = tx.Select(t => t.Amount).ToArray(),
+                curs = tx.Select(t => t.Currency.Value).ToArray(),
+                names = tx.Select(t => Clip(t.CounterpartyName, 200)).ToArray(),
+                accts = tx.Select(t => t.CounterpartyAccount is null ? null : BankService.MaskAccount(t.CounterpartyAccount)).ToArray(),
+                txts = tx.Select(t => t.RemittanceText).ToArray(),
+                revs = tx.Select(t => t.Reversal).ToArray(),
+                e2es = tx.Select(t => DbSession.ToJson(t.EndToEndIds ?? [])).ToArray(),
+            });
+        }
+        var total = parsed.Transactions.Count;
+        var duplicates = total - inserted;
         var rejections = blocking.Take(1000).Select(i => (object)new { row = (int?)null, code = i.Code, column = i.Path }).ToList();
         if (duplicates > 0) rejections.Add(new { row = (int?)null, code = "DUPLICATE_ENTRIES_SKIPPED", column = (string?)null, count = duplicates });
         await s.AssertFenceAsync(job);
         await BankService.MatchAsync(s, companyId);
-        await DocumentImportProcessor.FinishAsync(s, companyId, importId, snapshot, tx.Count + blocking.Count, inserted, rejections);
+        // rows_rejected counts every rejected entry (all issues plus skipped duplicates), even though at most 1000 issue details are kept.
+        await DocumentImportProcessor.FinishAsync(s, companyId, importId, snapshot, total + blocking.Count, inserted, rejections, blocking.Count + duplicates);
     }
 
     private static string? Clip(string? v, int max) => v is null ? null : v.Length <= max ? v : v[..max];
