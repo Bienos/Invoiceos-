@@ -8,6 +8,7 @@ using Xunit;
 namespace InvoiceOS.IntegrationTests.Api;
 
 /// <summary>Bank matching, AI suggestions (DEMO mock only), DEMO subscription checkout/webhooks and the kill switch through the HTTP API.</summary>
+[Collection(JobRunnerCollection.Name)]
 public sealed class ApiOperationsTests(PostgresFixture pg)
 {
     [Fact]

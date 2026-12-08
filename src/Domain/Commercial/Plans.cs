@@ -36,7 +36,8 @@ public sealed record EntitlementDecision(bool Allowed, string Reason);
 /// silently blocked mid-month for reads, and never billed automatically.</summary>
 public static class Entitlements
 {
-    public static EntitlementDecision Check(SubscriptionState s, Capability cap, DateTimeOffset now, int activeCompanies, int companiesAfterAction = -1)
+    /// <param name="usersAfterAction">Seats in use after the action: active members plus open invitations (an invitation reserves a seat).</param>
+    public static EntitlementDecision Check(SubscriptionState s, Capability cap, DateTimeOffset now, int activeCompanies, int companiesAfterAction = -1, int usersAfterAction = -1)
     {
         if (cap is Capability.Read or Capability.Export) return new(true, "ALWAYS_ALLOWED");
         var plan = PlanCatalog.Get(s.PlanCode);
@@ -51,6 +52,7 @@ public static class Entitlements
         if (cap == Capability.Automation && !plan.AutomationModule) return new(false, "PLAN_EXCLUDES_AUTOMATION");
         if (cap == Capability.BillingIssue && !plan.BillingModule) return new(false, "PLAN_EXCLUDES_BILLING");
         if (companiesAfterAction > plan.MaxActiveCompanies) return new(false, "PLAN_COMPANY_LIMIT");
+        if (usersAfterAction > plan.MaxUsers) return new(false, "PLAN_USER_LIMIT");
         return new(true, "OK");
     }
 }

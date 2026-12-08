@@ -202,5 +202,6 @@ export const entitlementReasons: Record<string, string> = {
   SUBSCRIPTION_NOT_ACTIVE: "Subskrypcja nie jest aktywna (zakończył się okres próbny lub opłacony okres)",
   PLAN_EXCLUDES_AUTOMATION: "Plan nie obejmuje automatyzacji", PLAN_EXCLUDES_BILLING: "Plan nie obejmuje fakturowania",
   PLAN_COMPANY_LIMIT: "Osiągnięto limit aktywnych firm w planie",
+  PLAN_USER_LIMIT: "Osiągnięto limit użytkowników w planie (otwarte zaproszenia też zajmują miejsce)",
 };
 export const entitlementText = (code: string) => entitlementReasons[code] ?? code;

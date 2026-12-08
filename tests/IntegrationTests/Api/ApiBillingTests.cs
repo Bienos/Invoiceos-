@@ -8,6 +8,7 @@ namespace InvoiceOS.IntegrationTests.Api;
 
 /// <summary>Billing through the HTTP API: master data, numbering, FA(3) validation, hash-bound approval, and fail-closed submission
 /// when no write gateway is configured (never a fake success). Synthetic DEMO data only.</summary>
+[Collection(JobRunnerCollection.Name)]
 public sealed class ApiBillingTests(PostgresFixture pg)
 {
     internal static async Task<(Guid Customer, Guid Series)> MasterDataAsync(ApiClient c, string basePath)

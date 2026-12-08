@@ -157,21 +157,36 @@ public static class AuthSetup
     }
 
     /// <summary>CSRF and origin checks for every state-changing /api request (signed webhooks excepted), plus API cache/security headers.</summary>
+    /// <summary>Strict same-origin Content-Security-Policy for the SPA: no inline script or style, no data: URLs, no framing.</summary>
+    public const string ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; " +
+                                                "manifest-src 'self'; worker-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+
+    /// <summary>Security headers on every response (static SPA files, API results and error responses). Registered first and applied
+    /// when the response starts, so neither the static file middleware nor the exception handler can produce a response without them.</summary>
+    public static IApplicationBuilder UseInvoiceOsSecurityHeaders(this IApplicationBuilder app) => app.Use(async (ctx, next) =>
+    {
+        ctx.Response.OnStarting(static state =>
+        {
+            var c = (HttpContext)state;
+            var h = c.Response.Headers;
+            h.XContentTypeOptions = "nosniff";
+            h["Referrer-Policy"] = "no-referrer";
+            h.XFrameOptions = "DENY";
+            h["Cross-Origin-Opener-Policy"] = "same-origin";
+            h["Cross-Origin-Resource-Policy"] = "same-origin";
+            h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()";
+            h.ContentSecurityPolicy = ContentSecurityPolicy;
+            if (c.Request.Path.StartsWithSegments("/api")) h.CacheControl = "no-store";
+            return Task.CompletedTask;
+        }, ctx);
+        await next();
+    });
+
     public static IApplicationBuilder UseInvoiceOsRequestProtection(this IApplicationBuilder app, AuthOptions o) => app.Use(async (ctx, next) =>
     {
         var req = ctx.Request;
-        var h = ctx.Response.Headers;
-        h.XContentTypeOptions = "nosniff";
-        h["Referrer-Policy"] = "no-referrer";
-        h.XFrameOptions = "DENY";
-        h["Cross-Origin-Opener-Policy"] = "same-origin";
-        h["Cross-Origin-Resource-Policy"] = "same-origin";
-        h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()";
-        h.ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; " +
-                                  "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
         if (req.Path.StartsWithSegments("/api"))
         {
-            h.CacheControl = "no-store";
             var unsafeMethod = !(HttpMethods.IsGet(req.Method) || HttpMethods.IsHead(req.Method) || HttpMethods.IsOptions(req.Method));
             if (unsafeMethod && !req.Path.StartsWithSegments("/api/webhooks"))
             {

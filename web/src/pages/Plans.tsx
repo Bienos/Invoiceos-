@@ -38,8 +38,8 @@ export default function PlansPage() {
                   <p className="price">{money(p.monthlyNetPln, "PLN")} <span className="muted">netto / mies.</span></p>
                   <ul>
                     <li>do {integer(p.maxActiveCompanies)} aktywnych firm</li>
-                    <li>{integer(p.includedDocumentsPerMonth)} dokumentów miesięcznie</li>
-                    <li>do {integer(p.maxUsers)} użytkowników</li>
+                    <li>{integer(p.includedDocumentsPerMonth)} dokumentów miesięcznie w cenie (przekroczenie jest raportowane, nie blokuje pracy)</li>
+                    <li>do {integer(p.maxUsers)} użytkowników (z otwartymi zaproszeniami)</li>
                     <li>Fakturowanie: {p.billingModule ? "tak" : "nie"}</li>
                     <li>Automatyzacje: {p.automationModule ? "tak" : "nie"}</li>
                   </ul>

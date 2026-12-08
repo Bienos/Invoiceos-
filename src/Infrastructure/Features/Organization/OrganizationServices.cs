@@ -69,7 +69,7 @@ public sealed record InvitationDto(Guid Id, string Email, string Role, DateTimeO
 public sealed record GrantRequest(Guid CompanyId, long Permissions);
 public sealed record OnboardingStep(string Step, string Label, bool Done);
 
-public sealed class OfficeService(Db db, TenantKeyRing keys, TimeProvider time)
+public sealed class OfficeService(Db db, TenantKeyRing keys, TimeProvider time, SubscriptionService subscriptions)
 {
     public static readonly IReadOnlyList<(string Step, string Label)> Steps =
     [
@@ -132,6 +132,8 @@ public sealed class OfficeService(Db db, TenantKeyRing keys, TimeProvider time)
             var exists = await s.ExecuteScalarAsync<bool>("SELECT EXISTS (SELECT 1 FROM app.companies WHERE tenant_id = app.tenant_id() AND id = @CompanyId AND archived_at IS NULL)", g);
             if (!exists) throw AppException.NotFound("Firma");
         }
+        await SubscriptionService.LockPlanLimitsAsync(s);
+        await subscriptions.RequireAsync(s, Capability.Write, usersAfterAction: await SubscriptionService.SeatsInUseAsync(s) + 1);
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var id = Guid.CreateVersion7();
         var expires = time.GetUtcNow().AddDays(7);
@@ -264,6 +266,7 @@ public sealed class CompanyService(SubscriptionService subscriptions)
         if (n is null || !Nip.IsValid(n)) throw AppException.Invalid("NIP_INVALID", "Nieprawidłowy NIP (suma kontrolna).");
         var officeDemo = await s.ExecuteScalarAsync<bool>("SELECT is_demo FROM app.offices WHERE id = app.tenant_id()");
         if (officeDemo && !demo) throw AppException.Invalid("DEMO_OFFICE_DEMO_ONLY", "W biurze demonstracyjnym można tworzyć tylko firmy DEMO.");
+        await SubscriptionService.LockPlanLimitsAsync(s);
         var active = await s.ExecuteScalarAsync<int>("SELECT count(*)::int FROM app.companies WHERE tenant_id = app.tenant_id() AND archived_at IS NULL");
         await subscriptions.RequireAsync(s, Capability.Write, active + 1);
         var id = Guid.CreateVersion7();

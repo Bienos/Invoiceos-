@@ -59,6 +59,13 @@ builder.Services.Configure<ForwardedHeadersOptions>(f =>
         f.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(cidr));
 });
 
+builder.Services.Configure<StaticFileOptions>(o => o.OnPrepareResponse = f =>
+{
+    // index.html must be revalidated so a deploy takes effect; Vite's content-hashed assets are immutable.
+    if (f.File.Name.Equals("index.html", StringComparison.Ordinal)) f.Context.Response.Headers.CacheControl = "no-cache";
+    else if (f.Context.Request.Path.StartsWithSegments("/assets")) f.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+});
+
 var app = builder.Build();
 
 // Production refuses development-grade key material (envelope keys must be wrapped by a KMS-backed provider).
@@ -66,17 +73,11 @@ if (app.Environment.IsProduction() && !app.Services.GetRequiredService<IMasterKe
     throw new InvalidOperationException("Production requires a production-grade master key provider (KMS).");
 
 app.UseForwardedHeaders();
+app.UseInvoiceOsSecurityHeaders();
 app.UseExceptionHandler();
 if (!app.Environment.IsDevelopment() && auth.SecureCookies) app.UseHsts();
 app.UseDefaultFiles();
-app.UseStaticFiles(new StaticFileOptions
-{
-    OnPrepareResponse = f =>
-    {
-        f.Context.Response.Headers.XContentTypeOptions = "nosniff";
-        if (f.File.Name.Equals("index.html", StringComparison.Ordinal)) f.Context.Response.Headers.CacheControl = "no-cache";
-    },
-});
+app.UseStaticFiles(); // options registered in DI so MapFallbackToFile (SPA deep links) uses the same caching rules
 app.UseAuthentication();
 app.UseInvoiceOsRequestProtection(auth);
 app.UseRateLimiter();

@@ -25,21 +25,33 @@ public sealed class SubscriptionService(TimeProvider time)
         return new SubscriptionState(Enum.Parse<SubscriptionStatus>(r.Status), r.PlanCode, r.TrialEndsAt, r.CurrentPeriodEnd);
     }
 
-    public async Task RequireAsync(DbSession s, Capability cap, int companiesAfterAction = -1)
+    public async Task RequireAsync(DbSession s, Capability cap, int companiesAfterAction = -1, int usersAfterAction = -1)
     {
         var state = await StateAsync(s);
         var active = await s.ExecuteScalarAsync<int>("SELECT count(*)::int FROM app.companies WHERE tenant_id = app.tenant_id() AND archived_at IS NULL");
-        var d = Entitlements.Check(state, cap, time.GetUtcNow(), active, companiesAfterAction);
+        var d = Entitlements.Check(state, cap, time.GetUtcNow(), active, companiesAfterAction, usersAfterAction);
         if (!d.Allowed)
             throw new AppException(AppErrorKind.PaymentRequired, d.Reason, d.Reason switch
             {
                 "SUBSCRIPTION_NOT_ACTIVE" => "Subskrypcja nie jest aktywna — odczyt i eksport danych pozostają dostępne.",
                 "PLAN_COMPANY_LIMIT" => "Osiągnięto limit firm w planie.",
+                "PLAN_USER_LIMIT" => "Osiągnięto limit użytkowników w planie (otwarte zaproszenia też zajmują miejsce).",
                 "PLAN_EXCLUDES_AUTOMATION" => "Plan nie obejmuje modułu automatyzacji.",
                 "PLAN_EXCLUDES_BILLING" => "Plan nie obejmuje modułu fakturowania.",
                 _ => "Operacja niedostępna w bieżącym planie.",
             });
     }
+
+    /// <summary>Serialises plan-limit checks of one tenant until the transaction ends, so concurrent requests cannot both pass a count
+    /// check and exceed the limit. Advisory locks need no table privileges and are released at commit or rollback.</summary>
+    public static Task LockPlanLimitsAsync(DbSession s) =>
+        s.ExecuteScalarAsync<object>("SELECT pg_advisory_xact_lock(hashtextextended('invoiceos.plan_limits:' || app.tenant_id()::text, 0))");
+
+    /// <summary>Seats in use: active members plus open (not accepted, not revoked, not expired) invitations.</summary>
+    public static Task<int> SeatsInUseAsync(DbSession s) => s.ExecuteScalarAsync<int>("""
+        SELECT (SELECT count(*) FROM app.memberships WHERE tenant_id = app.tenant_id() AND status = 'ACTIVE')::int
+             + (SELECT count(*) FROM app.invitations WHERE tenant_id = app.tenant_id() AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now())::int
+        """);
 
     public async Task<SubscriptionDto> GetAsync(DbSession s)
     {

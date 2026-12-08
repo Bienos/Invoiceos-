@@ -14,6 +14,7 @@ namespace InvoiceOS.IntegrationTests.Gateways;
 /// against the InvoiceOS DEMO simulator (synthetic, labelled data; never an MF environment). Covers acceptance with UPO, unknown outcomes
 /// resolved by hash, proved absence, rejection, duplicate delivery, and the gateway's own authorization checks.
 /// </summary>
+[Collection(JobRunnerCollection.Name)]
 public sealed class GatewayFlowTests(PostgresFixture pg)
 {
     private sealed record Ctx(ApiHost Host, ApiClient Client, GatewayHosts Gateways, Guid Office, Guid Company, string Nip, string BasePath) : IAsyncDisposable

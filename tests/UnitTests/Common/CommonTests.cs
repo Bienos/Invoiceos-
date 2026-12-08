@@ -189,5 +189,8 @@ public class CommonTests
         Assert.True(Entitlements.Check(trial, Capability.Write, now, 3).Allowed);
         Assert.Equal("PLAN_EXCLUDES_AUTOMATION", Entitlements.Check(trial, Capability.Automation, now, 3).Reason);
         Assert.Equal("PLAN_COMPANY_LIMIT", Entitlements.Check(trial, Capability.Write, now, 30, 31).Reason);
+        Assert.True(Entitlements.Check(trial, Capability.Write, now, 3, usersAfterAction: 5).Allowed);
+        Assert.Equal("PLAN_USER_LIMIT", Entitlements.Check(trial, Capability.Write, now, 3, usersAfterAction: 6).Reason);
+        Assert.Equal("SUBSCRIPTION_NOT_ACTIVE", Entitlements.Check(expired, Capability.Write, now, 3, usersAfterAction: 6).Reason);
     }
 }

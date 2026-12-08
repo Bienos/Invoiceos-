@@ -11,6 +11,7 @@ namespace InvoiceOS.IntegrationTests.Api;
 /// <summary>
 /// End-to-end through the real HTTP API, real PostgreSQL (runtime roles + FORCE RLS) and the real job runner. Synthetic DEMO data only.
 /// </summary>
+[Collection(JobRunnerCollection.Name)]
 public sealed class ApiWorkflowTests(PostgresFixture pg)
 {
     private static int _seed = 5000;

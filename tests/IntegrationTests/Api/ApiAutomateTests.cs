@@ -9,6 +9,7 @@ namespace InvoiceOS.IntegrationTests.Api;
 
 /// <summary>Automate through the HTTP API with two real people: invitation bound to e-mail, two-person approvals bound to the subject hash,
 /// simulation before activation, hash-bound posting decisions, neutral ERP buffer export and hash-checked posting confirmation.</summary>
+[Collection(JobRunnerCollection.Name)]
 public sealed class ApiAutomateTests(PostgresFixture pg)
 {
     private const long ReviewerGrant = 1 | 8 | 64 | 128; // DocumentsRead | FindingsReview | RulesApprove | PostingsApprove
