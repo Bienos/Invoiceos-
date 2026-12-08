@@ -1,0 +1,224 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using InvoiceOS.Application.Common;
+using InvoiceOS.Domain.Commercial;
+using InvoiceOS.Infrastructure.Database;
+using Dapper;
+
+namespace InvoiceOS.Infrastructure.Features.Commercial;
+
+public sealed record SubscriptionDto(string PlanCode, string PlanName, decimal MonthlyNetPln, string Status, DateTimeOffset? TrialEndsAt, DateTimeOffset? CurrentPeriodEnd,
+    string Provider, int ActiveCompanies, int MaxActiveCompanies, long DocumentsThisMonth, int IncludedDocuments, int Users, int MaxUsers,
+    bool WritesAllowed, string WritesReason, string PlanCatalogVersion);
+
+public sealed record UsageMonth(string Month, long DocumentsIngested, long InvoicesIssued, long ReconRuns, int ActiveCompanies);
+
+public sealed class SubscriptionService(TimeProvider time)
+{
+    public async Task<SubscriptionState> StateAsync(DbSession s)
+    {
+        var r = await s.QuerySingleOrDefaultAsync<(string PlanCode, string Status, DateTimeOffset? TrialEndsAt, DateTimeOffset? CurrentPeriodEnd)>(
+            "SELECT plan_code, status, trial_ends_at, current_period_end FROM app.subscriptions WHERE tenant_id = app.tenant_id()");
+        if (r.PlanCode is null) return new SubscriptionState(SubscriptionStatus.Expired, "START", null, null);
+        return new SubscriptionState(Enum.Parse<SubscriptionStatus>(r.Status), r.PlanCode, r.TrialEndsAt, r.CurrentPeriodEnd);
+    }
+
+    public async Task RequireAsync(DbSession s, Capability cap, int companiesAfterAction = -1)
+    {
+        var state = await StateAsync(s);
+        var active = await s.ExecuteScalarAsync<int>("SELECT count(*)::int FROM app.companies WHERE tenant_id = app.tenant_id() AND archived_at IS NULL");
+        var d = Entitlements.Check(state, cap, time.GetUtcNow(), active, companiesAfterAction);
+        if (!d.Allowed)
+            throw new AppException(AppErrorKind.PaymentRequired, d.Reason, d.Reason switch
+            {
+                "SUBSCRIPTION_NOT_ACTIVE" => "Subskrypcja nie jest aktywna — odczyt i eksport danych pozostają dostępne.",
+                "PLAN_COMPANY_LIMIT" => "Osiągnięto limit firm w planie.",
+                "PLAN_EXCLUDES_AUTOMATION" => "Plan nie obejmuje modułu automatyzacji.",
+                "PLAN_EXCLUDES_BILLING" => "Plan nie obejmuje modułu fakturowania.",
+                _ => "Operacja niedostępna w bieżącym planie.",
+            });
+    }
+
+    public async Task<SubscriptionDto> GetAsync(DbSession s)
+    {
+        var state = await StateAsync(s);
+        var plan = PlanCatalog.Get(state.PlanCode);
+        var provider = await s.ExecuteScalarAsync<string>("SELECT provider FROM app.subscriptions WHERE tenant_id = app.tenant_id()") ?? "NONE";
+        var active = await s.ExecuteScalarAsync<int>("SELECT count(*)::int FROM app.companies WHERE tenant_id = app.tenant_id() AND archived_at IS NULL");
+        var users = await s.ExecuteScalarAsync<int>("SELECT count(*)::int FROM app.memberships WHERE tenant_id = app.tenant_id() AND status = 'ACTIVE'");
+        var docs = await s.ExecuteScalarAsync<long?>("SELECT documents_ingested FROM app.usage_monthly WHERE tenant_id = app.tenant_id() AND month = @m",
+            new { m = time.GetUtcNow().ToString("yyyy-MM", CultureInfo.InvariantCulture) }) ?? 0;
+        var d = Entitlements.Check(state, Capability.Write, time.GetUtcNow(), active);
+        return new SubscriptionDto(plan.Code, plan.Name, plan.MonthlyNetPln, state.Status.ToString(), state.TrialEndsAt, state.CurrentPeriodEnd, provider,
+            active, plan.MaxActiveCompanies, docs, plan.IncludedDocumentsPerMonth, users, plan.MaxUsers, d.Allowed, d.Reason, PlanCatalog.Version);
+    }
+
+    public async Task<IReadOnlyList<UsageMonth>> UsageAsync(DbSession s) =>
+        (await s.QueryAsync<UsageMonth>("SELECT month, documents_ingested, invoices_issued, recon_runs, active_companies FROM app.usage_monthly WHERE tenant_id = app.tenant_id() ORDER BY month DESC LIMIT 24")).ToList();
+
+    public static Task RecordUsageAsync(DbSession s, DateTimeOffset now, long documents = 0, long invoices = 0, long reconRuns = 0) => s.ExecuteAsync("""
+        INSERT INTO app.usage_monthly (tenant_id, month, documents_ingested, invoices_issued, recon_runs, active_companies)
+        VALUES (app.tenant_id(), @m, @documents, @invoices, @reconRuns, (SELECT count(*) FROM app.companies WHERE tenant_id = app.tenant_id() AND archived_at IS NULL))
+        ON CONFLICT (tenant_id, month) DO UPDATE SET documents_ingested = app.usage_monthly.documents_ingested + excluded.documents_ingested,
+          invoices_issued = app.usage_monthly.invoices_issued + excluded.invoices_issued, recon_runs = app.usage_monthly.recon_runs + excluded.recon_runs,
+          active_companies = excluded.active_companies, updated_at = now()
+        """, new { m = now.ToString("yyyy-MM", CultureInfo.InvariantCulture), documents, invoices, reconRuns });
+
+    /// <summary>Aggregate telemetry: one counter per day and metric, nothing else.</summary>
+    public static Task TelemetryAsync(DbSession s, string metric) => s.ExecuteAsync(
+        "INSERT INTO app.telemetry_daily (day, metric, count) VALUES (current_date, @metric, 1) ON CONFLICT (day, metric) DO UPDATE SET count = app.telemetry_daily.count + 1",
+        new { metric });
+}
+
+/// <summary>Normalized subscription event from a payment provider (after signature verification).</summary>
+public sealed record PaymentEvent(string Provider, string EventId, string Type, Guid? TenantId, string? Status, string? PlanCode, DateTimeOffset? PeriodEnd,
+    DateTimeOffset OccurredAt, string? CustomerRef, string? SubscriptionRef);
+
+public interface IPaymentProvider
+{
+    string Name { get; }
+    AdapterMode Mode { get; }
+    /// <summary>Returns a hosted checkout URL. Card data is entered only on the provider's page.</summary>
+    Task<string> CreateCheckoutAsync(Guid tenantId, string planCode, string returnUrl, CancellationToken ct);
+    /// <summary>Verifies the signature over the exact raw body and maps the event. Returns null for unsupported event types.</summary>
+    PaymentEvent? VerifyAndParse(ReadOnlySpan<byte> rawBody, IReadOnlyDictionary<string, string> headers, DateTimeOffset now);
+}
+
+public sealed class WebhookSignatureException(string code) : Exception(code)
+{
+    public string Code { get; } = code;
+    public WebhookSignatureException() : this("SIGNATURE_INVALID") { }
+    public WebhookSignatureException(string message, Exception inner) : this(message) { _ = inner; }
+}
+
+/// <summary>
+/// Stripe-compatible signature scheme ("t=timestamp,v1=hex(HMAC-SHA256(secret, t + '.' + body))", 300 s tolerance), as documented in
+/// Stripe's webhook signature verification guide. Shared by the DEMO provider (with a local secret) and the Stripe adapter.
+/// </summary>
+public static class StripeStyleSignature
+{
+    public static string Sign(string secret, long timestamp, ReadOnlySpan<byte> body)
+    {
+        var prefix = Encoding.UTF8.GetBytes(timestamp.ToString(CultureInfo.InvariantCulture) + ".");
+        var data = new byte[prefix.Length + body.Length];
+        prefix.CopyTo(data, 0);
+        body.CopyTo(data.AsSpan(prefix.Length));
+        return Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), data));
+    }
+
+    public static void Verify(string secret, string? header, ReadOnlySpan<byte> body, DateTimeOffset now, TimeSpan tolerance)
+    {
+        if (string.IsNullOrEmpty(header) || header.Length > 2000) throw new WebhookSignatureException("SIGNATURE_MISSING");
+        long? ts = null;
+        var sigs = new List<string>();
+        foreach (var part in header.Split(','))
+        {
+            var kv = part.Split('=', 2);
+            if (kv.Length != 2) continue;
+            if (kv[0] == "t" && long.TryParse(kv[1], NumberStyles.None, CultureInfo.InvariantCulture, out var t)) ts = t;
+            else if (kv[0] == "v1") sigs.Add(kv[1]);
+        }
+        if (ts is null || sigs.Count == 0) throw new WebhookSignatureException("SIGNATURE_MALFORMED");
+        if (Math.Abs(now.ToUnixTimeSeconds() - ts.Value) > tolerance.TotalSeconds) throw new WebhookSignatureException("SIGNATURE_TIMESTAMP_OUT_OF_TOLERANCE");
+        var expected = Encoding.ASCII.GetBytes(Sign(secret, ts.Value, body));
+        if (!sigs.Any(s => CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(s), expected))) throw new WebhookSignatureException("SIGNATURE_MISMATCH");
+    }
+}
+
+/// <summary>DEMO payment provider: hosted-checkout simulation inside InvoiceOS for synthetic offices only. Clearly labelled DEMO;
+/// events are signed with a local secret and go through the same verification and idempotency path as a real provider.</summary>
+public sealed class DemoPaymentProvider(string secret) : IPaymentProvider
+{
+    public string Name => "DEMO";
+    public AdapterMode Mode => AdapterMode.Demo;
+
+    public Task<string> CreateCheckoutAsync(Guid tenantId, string planCode, string returnUrl, CancellationToken ct) =>
+        Task.FromResult($"/demo-checkout?plan={Uri.EscapeDataString(planCode)}");
+
+    public byte[] BuildEvent(Guid tenantId, string type, string status, string planCode, DateTimeOffset periodEnd, DateTimeOffset now, out string signatureHeader)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            id = "demo_evt_" + Guid.NewGuid().ToString("N"),
+            type,
+            created = now.ToUnixTimeSeconds(),
+            data = new { tenant_id = tenantId, status, plan = planCode, period_end = periodEnd.ToUnixTimeSeconds(), customer = "demo_cus_" + tenantId.ToString("N")[..12], subscription = "demo_sub_" + tenantId.ToString("N")[..12] },
+        });
+        var ts = now.ToUnixTimeSeconds();
+        signatureHeader = $"t={ts},v1={StripeStyleSignature.Sign(secret, ts, body)}";
+        return body;
+    }
+
+    public PaymentEvent? VerifyAndParse(ReadOnlySpan<byte> rawBody, IReadOnlyDictionary<string, string> headers, DateTimeOffset now)
+    {
+        StripeStyleSignature.Verify(secret, headers.GetValueOrDefault("Demo-Signature"), rawBody, now, TimeSpan.FromMinutes(5));
+        using var doc = JsonDocument.Parse(rawBody.ToArray());
+        var root = doc.RootElement;
+        var data = root.GetProperty("data");
+        return new PaymentEvent("DEMO", root.GetProperty("id").GetString()!, root.GetProperty("type").GetString()!,
+            data.GetProperty("tenant_id").GetGuid(), data.GetProperty("status").GetString(), data.GetProperty("plan").GetString(),
+            DateTimeOffset.FromUnixTimeSeconds(data.GetProperty("period_end").GetInt64()), DateTimeOffset.FromUnixTimeSeconds(root.GetProperty("created").GetInt64()),
+            data.GetProperty("customer").GetString(), data.GetProperty("subscription").GetString());
+    }
+}
+
+public sealed class WebhookService(Db db)
+{
+    public sealed record Outcome(string Result, string? Reason);
+
+    /// <summary>Idempotent: duplicate deliveries of an event id are no-ops; out-of-order (older) events never overwrite newer state.</summary>
+    public async Task<Outcome> ProcessAsync(IPaymentProvider provider, byte[] rawBody, IReadOnlyDictionary<string, string> headers, DateTimeOffset now, CancellationToken ct)
+    {
+        PaymentEvent? ev;
+        try { ev = provider.VerifyAndParse(rawBody, headers, now); }
+        catch (WebhookSignatureException e) { return new Outcome("REJECTED", e.Code); }
+        catch (JsonException) { return new Outcome("REJECTED", "PAYLOAD_INVALID"); }
+        catch (KeyNotFoundException) { return new Outcome("REJECTED", "PAYLOAD_INVALID"); }
+        catch (InvalidOperationException) { return new Outcome("REJECTED", "PAYLOAD_INVALID"); }
+        if (ev is null) return new Outcome("IGNORED", "EVENT_TYPE_UNSUPPORTED");
+        var hash = Convert.ToHexStringLower(SHA256.HashData(rawBody));
+
+        var inserted = await db.RunSystemAsync(async (c, tx) => await c.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO app.payment_webhook_events (provider, event_id, event_type, tenant_id, payload_sha256, signature_valid)
+            VALUES (@Provider, @EventId, @Type, @TenantId, @hash, true) ON CONFLICT (provider, event_id) DO NOTHING
+            """, new { ev.Provider, ev.EventId, ev.Type, ev.TenantId, hash }, tx, cancellationToken: ct)), ct);
+        if (inserted == 0) return new Outcome("DUPLICATE", null);
+        if (ev.TenantId is null || ev.Status is null || ev.PlanCode is null)
+            return await Finish(ev, "IGNORED", ct);
+
+        var status = ev.Status switch
+        {
+            "active" => "Active", "trialing" => "Trialing", "past_due" => "PastDue", "canceled" => "Canceled", "unpaid" => "PastDue", "incomplete_expired" => "Expired",
+            _ => null,
+        };
+        if (status is null || PlanCatalog.All.All(p => p.Code != ev.PlanCode)) return await Finish(ev, "IGNORED", ct);
+        var ctx = AccessContext.System(ev.TenantId.Value, null, ActorKind.Webhook);
+        var applied = await db.RunAsync(ctx, async s =>
+        {
+            var n = await s.ExecuteAsync("""
+                UPDATE app.subscriptions SET status = @status, plan_code = @PlanCode, current_period_end = @PeriodEnd, provider = @Provider,
+                  provider_customer_ref = coalesce(@CustomerRef, provider_customer_ref), provider_subscription_ref = coalesce(@SubscriptionRef, provider_subscription_ref),
+                  last_event_at = @OccurredAt, updated_at = now(), version = version + 1
+                WHERE tenant_id = app.tenant_id() AND (last_event_at IS NULL OR last_event_at <= @OccurredAt)
+                """, new { status, ev.PlanCode, ev.PeriodEnd, ev.Provider, ev.CustomerRef, ev.SubscriptionRef, ev.OccurredAt });
+            if (n > 0)
+            {
+                await s.AuditAsync("billing.subscription_updated", "subscription", ev.TenantId.ToString(), null, new { status, plan = ev.PlanCode, provider = ev.Provider });
+                if (status == "Active") await SubscriptionService.TelemetryAsync(s, "subscription_activated");
+                await s.ExecuteAsync("INSERT INTO app.onboarding_steps (tenant_id, step) VALUES (app.tenant_id(), 'plan') ON CONFLICT DO NOTHING");
+            }
+            return n > 0;
+        }, ct);
+        return await Finish(ev, applied ? "APPLIED" : "STALE", ct);
+    }
+
+    private async Task<Outcome> Finish(PaymentEvent ev, string outcome, CancellationToken ct)
+    {
+        await db.RunSystemAsync(async (c, tx) => await c.ExecuteAsync(new CommandDefinition(
+            "UPDATE app.payment_webhook_events SET processed_at = now(), outcome = @outcome WHERE provider = @Provider AND event_id = @EventId",
+            new { outcome, ev.Provider, ev.EventId }, tx, cancellationToken: ct)), ct);
+        return new Outcome(outcome, null);
+    }
+}

@@ -3,7 +3,7 @@
 
 CREATE TABLE app.subscriptions (
   tenant_id       uuid PRIMARY KEY REFERENCES app.offices(id),
-  plan_code       text NOT NULL CHECK (plan_code IN ('START','BIURO','BIURO_PLUS')),
+  plan_code       text NOT NULL CHECK (plan_code IN ('START','BIURO','PRO')),
   status          text NOT NULL CHECK (status IN ('Trialing','Active','PastDue','Canceled','Expired')),
   trial_ends_at   timestamptz,
   current_period_end timestamptz,

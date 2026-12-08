@@ -1,0 +1,361 @@
+using System.Globalization;
+using System.Text;
+using InvoiceOS.Application.Common;
+using InvoiceOS.Domain.Common;
+using InvoiceOS.Domain.Documents;
+using InvoiceOS.Domain.Imports;
+using InvoiceOS.Domain.Security;
+using InvoiceOS.Infrastructure.Database;
+using InvoiceOS.Infrastructure.Features.Commercial;
+using InvoiceOS.Infrastructure.Features.Organization;
+using InvoiceOS.Infrastructure.Jobs;
+using InvoiceOS.Infrastructure.Storage;
+
+namespace InvoiceOS.Infrastructure.Features.Connect;
+
+public sealed record DocumentListItem(Guid Id, string Source, string? KsefNumber, string? InvoiceNumber, string? DocumentType, string Direction, string? IssuerNip,
+    string? IssuerName, string? BuyerNip, string? BuyerName, DateOnly? IssueDate, string? Currency, decimal? GrossTotal, string GrossStatus, string PostingState,
+    bool OutOfKsefScope, bool IsDemo, DateTimeOffset IngestedAt, int OpenFindings);
+
+public sealed record DocumentQuery(string? Source = null, string? Direction = null, DateOnly? From = null, DateOnly? To = null, string? Search = null,
+    bool? WithOpenFindings = null, string? Cursor = null, int? Size = null);
+
+public sealed record DocumentDetail(DocumentListItem Summary, string SchemaVersion, string ParserVersion, string NormalizedJson, Guid? OriginalObjectId,
+    string OriginalSha256, long? OriginalSize, Guid SnapshotId, string SnapshotCoverage, string? SnapshotCoverageReason, IReadOnlyList<RelatedFinding> Findings,
+    IReadOnlyList<RelatedPayment> Payments, IReadOnlyList<RelatedPosting> Postings);
+public sealed record RelatedFinding(Guid Id, string Code, string Severity, string ReviewStatus, string ReasonCode);
+public sealed record RelatedPayment(Guid LinkId, Guid TransactionId, DateOnly BookingDate, decimal AllocatedAmount, string Currency, string Status);
+public sealed record RelatedPosting(Guid Id, string Mode, string Outcome, string Status, string? RuleKey);
+
+public sealed record ImportJobDto(Guid Id, string Kind, string Status, long? RowsRead, long? RowsAccepted, long? RowsRejected, string Rejections, string? ErrorCode,
+    Guid? SnapshotId, DateTimeOffset CreatedAt, DateTimeOffset? FinishedAt);
+public sealed record SnapshotDto(Guid Id, string Source, DateOnly? PeriodFrom, DateOnly? PeriodTo, string[] Directions, string[] PostingStates, string CoverageStatus,
+    string? CoverageReason, long? RecordCount, long? DeclaredCount, string? SourceSystem, DateTimeOffset CreatedAt);
+
+public sealed class DocumentService(ObjectStorage storage)
+{
+    public async Task<Page<DocumentListItem>> ListAsync(DbSession s, Guid companyId, DocumentQuery q)
+    {
+        s.Context.Require(companyId, Permission.DocumentsRead);
+        var size = Paging.Size(q.Size);
+        var cur = Paging.Decode(q.Cursor);
+        DateOnly? curDate = cur is { Length: 2 } && cur[0] != "" ? DateOnly.Parse(cur[0], CultureInfo.InvariantCulture) : null;
+        var curNull = cur is { Length: 2 } && cur[0] == "";
+        Guid? curId = cur is { Length: 2 } ? Guid.Parse(cur[1]) : null;
+        var search = string.IsNullOrWhiteSpace(q.Search) ? null : q.Search.Trim();
+        if (search is { Length: > 100 }) search = search[..100];
+        var rows = (await s.QueryAsync<DocumentListItem>("""
+            SELECT d.id, d.source, d.ksef_number, d.invoice_number, d.document_type, d.direction, d.issuer_nip, d.issuer_name, d.buyer_nip, d.buyer_name,
+                   d.issue_date, d.currency, d.gross_total, d.gross_status, d.posting_state, d.out_of_ksef_scope, d.is_demo, d.ingested_at,
+                   (SELECT count(*)::int FROM app.findings f WHERE f.tenant_id = d.tenant_id AND f.company_id = d.company_id
+                      AND f.review_status IN ('OPEN','IN_REVIEW','REOPENED') AND (d.id::text = ANY(f.ksef_record_ids) OR d.id::text = ANY(f.erp_record_ids))) AS open_findings
+            FROM app.documents d
+            WHERE d.tenant_id = app.tenant_id() AND d.company_id = @companyId
+              AND (@source::text IS NULL OR d.source = @source)
+              AND (@direction::text IS NULL OR d.direction = @direction)
+              AND (@from::date IS NULL OR d.issue_date >= @from)
+              AND (@to::date IS NULL OR d.issue_date <= @to)
+              AND (@search::text IS NULL OR lower(d.invoice_number) LIKE lower(@search) || '%' OR d.ksef_number LIKE upper(@search) || '%' OR d.issuer_nip LIKE @search || '%' OR d.buyer_nip LIKE @search || '%')
+              AND (@curId::uuid IS NULL
+                   OR (@curNull AND d.issue_date IS NULL AND d.id < @curId)
+                   OR (NOT @curNull AND (d.issue_date < @curDate OR d.issue_date IS NULL OR (d.issue_date = @curDate AND d.id < @curId))))
+            ORDER BY d.issue_date DESC NULLS LAST, d.id DESC
+            LIMIT @limit
+            """, new { companyId, source = q.Source, direction = q.Direction, from = q.From, to = q.To, search, curId, curNull, curDate, limit = size + 1 })).ToList();
+        if (q.WithOpenFindings == true) rows = rows.Where(r => r.OpenFindings > 0).ToList();
+        string? next = null;
+        if (rows.Count > size)
+        {
+            rows = rows.Take(size).ToList();
+            var last = rows[^1];
+            next = Paging.Encode(last.IssueDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "", last.Id.ToString());
+        }
+        return new Page<DocumentListItem>(rows, next);
+    }
+
+    public async Task<DocumentDetail> GetAsync(DbSession s, Guid companyId, Guid id)
+    {
+        s.Context.Require(companyId, Permission.DocumentsRead);
+        var page = await s.QuerySingleOrDefaultAsync<DocumentListItem>("""
+            SELECT d.id, d.source, d.ksef_number, d.invoice_number, d.document_type, d.direction, d.issuer_nip, d.issuer_name, d.buyer_nip, d.buyer_name,
+                   d.issue_date, d.currency, d.gross_total, d.gross_status, d.posting_state, d.out_of_ksef_scope, d.is_demo, d.ingested_at, 0 AS open_findings
+            FROM app.documents d WHERE d.company_id = @companyId AND d.id = @id
+            """, new { companyId, id }) ?? throw AppException.NotFound("Dokument");
+        var meta = await s.QuerySingleAsync<(string SchemaVersion, string ParserVersion, string Normalized, Guid? OriginalObjectId, byte[] Sha, Guid SnapshotId, string Coverage, string? Reason, long? Size)>("""
+            SELECT d.schema_version, d.parser_version, d.normalized::text, d.original_object_id, d.original_sha256, d.snapshot_id, sn.coverage_status, sn.coverage_reason, o.size_bytes
+            FROM app.documents d JOIN app.source_snapshots sn ON sn.tenant_id = d.tenant_id AND sn.company_id = d.company_id AND sn.id = d.snapshot_id
+            LEFT JOIN app.objects o ON o.tenant_id = d.tenant_id AND o.company_id = d.company_id AND o.id = d.original_object_id
+            WHERE d.company_id = @companyId AND d.id = @id
+            """, new { companyId, id });
+        var idText = id.ToString();
+        var findings = (await s.QueryAsync<RelatedFinding>("""
+            SELECT id, code, severity, review_status, reason_code FROM app.findings
+            WHERE company_id = @companyId AND (@idText = ANY(ksef_record_ids) OR @idText = ANY(erp_record_ids)) ORDER BY updated_at DESC LIMIT 50
+            """, new { companyId, idText })).ToList();
+        var payments = (await s.QueryAsync<RelatedPayment>("""
+            SELECT l.id AS link_id, l.transaction_id, t.booking_date, l.allocated_amount, t.currency, l.status FROM app.payment_links l
+            JOIN app.bank_transactions t ON t.tenant_id = l.tenant_id AND t.company_id = l.company_id AND t.id = l.transaction_id
+            WHERE l.company_id = @companyId AND l.document_id = @id ORDER BY t.booking_date
+            """, new { companyId, id })).ToList();
+        var postings = (await s.QueryAsync<RelatedPosting>(
+            "SELECT id, mode, outcome, status, rule_key FROM app.posting_proposals WHERE company_id = @companyId AND document_id = @id ORDER BY created_at DESC LIMIT 20",
+            new { companyId, id })).ToList();
+        return new DocumentDetail(page with { OpenFindings = findings.Count(f => f.ReviewStatus is "OPEN" or "IN_REVIEW" or "REOPENED") }, meta.SchemaVersion, meta.ParserVersion,
+            meta.Normalized, meta.OriginalObjectId, Convert.ToHexStringLower(meta.Sha), meta.Size, meta.SnapshotId, meta.Coverage, meta.Reason, findings, payments, postings);
+    }
+
+    /// <summary>Authorized download of the immutable original (export permission), audited.</summary>
+    public async Task<(StoredObject Meta, string FileName)> DownloadOriginalAsync(DbSession s, Guid companyId, Guid id, Stream output)
+    {
+        s.Context.Require(companyId, Permission.DocumentsExport);
+        var row = await s.QuerySingleOrDefaultAsync<(Guid? ObjectId, string? Ksef, string? Number)>(
+            "SELECT original_object_id, ksef_number, invoice_number FROM app.documents WHERE company_id = @companyId AND id = @id", new { companyId, id });
+        if (row.ObjectId is null) throw AppException.NotFound("Oryginał dokumentu");
+        var meta = await storage.ReadAsync(s, companyId, row.ObjectId.Value, output);
+        await s.AuditAsync("document.original_downloaded", "document", id.ToString(), companyId);
+        var name = SafeFileName(row.Ksef ?? row.Number ?? id.ToString()) + (meta.ContentType.Contains("xml", StringComparison.Ordinal) ? ".xml" : ".csv");
+        return (meta, name);
+    }
+
+    public static string SafeFileName(string s)
+    {
+        var sb = new StringBuilder();
+        foreach (var ch in s.Take(80)) sb.Append(char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.' ? ch : '_');
+        return sb.Length == 0 ? "dokument" : sb.ToString();
+    }
+
+    public async Task<IReadOnlyList<SnapshotDto>> SnapshotsAsync(DbSession s, Guid companyId, string? source)
+    {
+        s.Context.Require(companyId, Permission.DocumentsRead);
+        return (await s.QueryAsync<SnapshotDto>("""
+            SELECT id, source, period_from, period_to, directions, posting_states, coverage_status, coverage_reason, record_count, declared_count, source_system, created_at
+            FROM app.source_snapshots WHERE company_id = @companyId AND (@source::text IS NULL OR source = @source) ORDER BY created_at DESC LIMIT 100
+            """, new { companyId, source })).ToList();
+    }
+
+    public async Task<IReadOnlyList<ImportJobDto>> ImportsAsync(DbSession s, Guid companyId)
+    {
+        s.Context.Require(companyId, Permission.DocumentsRead);
+        return (await s.QueryAsync<ImportJobDto>("""
+            SELECT id, kind, status, rows_read, rows_accepted, rows_rejected, rejections::text, error_code, snapshot_id, created_at, finished_at
+            FROM app.import_jobs WHERE company_id = @companyId ORDER BY created_at DESC LIMIT 100
+            """, new { companyId })).ToList();
+    }
+}
+
+/// <summary>API side of imports: store originals encrypted, create the import record and enqueue the job in one transaction.</summary>
+public sealed class ImportService(ObjectStorage storage, SubscriptionService subscriptions)
+{
+    public const long MaxUploadBytes = 200L * 1024 * 1024;
+
+    public async Task<Guid> CreateAsync(DbSession s, Guid companyId, string kind, Stream file, string contentType, Stream? manifest, Permission permission)
+    {
+        s.Context.RequireWritable(companyId, permission);
+        await subscriptions.RequireAsync(s, Domain.Commercial.Capability.Write);
+        var objectKind = kind switch
+        {
+            "MANUAL_XML" => "MANUAL_XML",
+            "ERP_NEUTRAL" => "ERP_FILE",
+            "BANK_CAMT053" or "BANK_CSV" => "BANK_FILE",
+            "ORDERS_CSV" => "ORDER_CSV",
+            "POSTING_CONFIRMATION" => "POSTING_CONFIRMATION",
+            _ => throw AppException.Invalid("IMPORT_KIND_UNSUPPORTED", "Nieobsługiwany rodzaj importu."),
+        };
+        var obj = await storage.PutAsync(s, companyId, objectKind, contentType, file);
+        Guid? manifestId = null;
+        if (manifest is not null) manifestId = (await storage.PutAsync(s, companyId, "ERP_MANIFEST", "application/json", manifest)).Id;
+        if (kind == "ERP_NEUTRAL" && manifestId is null) throw AppException.Invalid("MANIFEST_REQUIRED", "Import ERP wymaga pliku manifestu.");
+        var id = Guid.CreateVersion7();
+        await s.ExecuteAsync("""
+            INSERT INTO app.import_jobs (tenant_id, company_id, id, kind, file_object_id, manifest_object_id, created_by)
+            VALUES (app.tenant_id(), @companyId, @id, @kind, @file, @manifestId, @u)
+            """, new { companyId, id, kind, file = obj.Id, manifestId, u = s.Context.UserId });
+        var jobKind = kind switch
+        {
+            "MANUAL_XML" => "import.xml",
+            "ERP_NEUTRAL" => "import.erp",
+            "BANK_CAMT053" or "BANK_CSV" => "import.bank",
+            "ORDERS_CSV" => "import.orders",
+            _ => "import.posting_confirmation",
+        };
+        await s.EnqueueAsync(new JobRequest(jobKind, id.ToString(), companyId, new { importId = id }, RequestedBy: s.Context.UserId, MaxAttempts: 3));
+        await s.AuditAsync("import.created", "import", id.ToString(), companyId, new { kind, size = obj.Size });
+        return id;
+    }
+}
+
+/// <summary>Worker side of document imports (manual XML incl. ZIP, neutral ERP). Originals are preserved; coverage is explicit.</summary>
+public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider time)
+{
+    private const int Batch = 1000;
+
+    private sealed record ImportRow(Guid Id, string Kind, Guid FileObjectId, Guid? ManifestObjectId, string Status);
+
+    private static async Task<ImportRow> LoadAsync(DbSession s, Guid companyId, Guid importId)
+    {
+        var r = await s.QuerySingleOrDefaultAsync<ImportRow>("SELECT id, kind, file_object_id, manifest_object_id, status FROM app.import_jobs WHERE company_id = @companyId AND id = @importId",
+            new { companyId, importId }) ?? throw AppException.NotFound("Import");
+        return r;
+    }
+
+    public async Task ProcessXmlAsync(DbSession s, ClaimedJob job, Guid importId)
+    {
+        var companyId = job.CompanyId!.Value;
+        await s.AssertFenceAsync(job);
+        var imp = await LoadAsync(s, companyId, importId);
+        if (imp.Status is "COMPLETED" or "COMPLETED_WITH_REJECTIONS" or "FAILED") return; // idempotent replay
+        var company = await s.QuerySingleAsync<(string Nip, bool IsDemo)>("SELECT nip, is_demo FROM app.companies WHERE id = @companyId", new { companyId });
+        var bytes = await storage.ReadBytesAsync(s, companyId, imp.FileObjectId);
+        var entries = new List<(string Name, byte[] Content, Guid? ObjectId)>();
+        var rejections = new List<object>();
+        var isZip = bytes.Length > 4 && bytes[0] == 'P' && bytes[1] == 'K';
+        if (isZip)
+        {
+            try
+            {
+                foreach (var e in ZipGuard.Extract(new MemoryStream(bytes)))
+                {
+                    if (!e.Name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) { rejections.Add(new { row = entries.Count + rejections.Count + 1, code = "ZIP_ENTRY_NOT_XML", column = "" }); continue; }
+                    var o = await storage.PutBytesAsync(s, companyId, "MANUAL_XML", "application/xml", e.Content);
+                    entries.Add((e.Name, e.Content, o.Id));
+                }
+            }
+            catch (DomainException ex)
+            {
+                await FailAsync(s, companyId, importId, ex.Code);
+                return;
+            }
+        }
+        else
+        {
+            entries.Add(("upload.xml", bytes, imp.FileObjectId));
+        }
+
+        var snapshot = Guid.CreateVersion7();
+        await s.ExecuteAsync("""
+            INSERT INTO app.source_snapshots (tenant_id, company_id, id, source, coverage_status, coverage_reason, original_object_id, created_by)
+            VALUES (app.tenant_id(), @companyId, @snapshot, 'MANUAL_XML', 'INCOMPLETE', 'MANUAL_UPLOAD_NOT_A_COMPLETE_SOURCE', @obj, @u)
+            """, new { companyId, snapshot, obj = imp.FileObjectId, u = job.RequestedBy });
+        var docs = new List<DocumentToInsert>();
+        var row = 0;
+        foreach (var (name, content, objectId) in entries)
+        {
+            row++;
+            try
+            {
+                var parsed = Fa3Parser.Parse(content, company.Nip, SourceSystem.ManualXml, null);
+                if (!parsed.Supported || parsed.Document is null) { rejections.Add(new { row, code = parsed.UnsupportedReason ?? "UNSUPPORTED", column = "" }); continue; }
+                var schemaIssues = Domain.Billing.Fa3SchemaValidator.Validate(content);
+                var doc = parsed.Document with { Issues = [.. parsed.Document.Issues, .. schemaIssues.Select(i => i with { Code = "XSD_" + i.Code })] };
+                docs.Add(new DocumentToInsert(Guid.CreateVersion7(), "MANUAL_XML", objectId, System.Security.Cryptography.SHA256.HashData(content), null, doc));
+            }
+            catch (DomainException ex)
+            {
+                rejections.Add(new { row, code = ex.Code, column = "" });
+            }
+        }
+        var inserted = await DocumentWriter.InsertBatchAsync(s, companyId, snapshot, docs, company.IsDemo);
+        var duplicates = docs.Count - inserted.Count;
+        for (var i = 0; i < duplicates; i++) rejections.Add(new { row = 0, code = "DUPLICATE_ORIGINAL_ALREADY_IMPORTED", column = "" });
+        await s.ExecuteAsync("UPDATE app.source_snapshots SET record_count = @n, completed_at = now() WHERE company_id = @companyId AND id = @snapshot",
+            new { n = (long)inserted.Count, companyId, snapshot });
+        await FinishAsync(s, companyId, importId, snapshot, entries.Count, inserted.Count, rejections);
+        await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), documents: inserted.Count);
+        await OfficeService.MarkStepAsync(s, "first_import");
+    }
+
+    public async Task ProcessErpAsync(DbSession s, ClaimedJob job, Guid importId)
+    {
+        var companyId = job.CompanyId!.Value;
+        await s.AssertFenceAsync(job);
+        var imp = await LoadAsync(s, companyId, importId);
+        if (imp.Status is "COMPLETED" or "COMPLETED_WITH_REJECTIONS" or "FAILED") return;
+        var isDemo = await s.ExecuteScalarAsync<bool>("SELECT is_demo FROM app.companies WHERE id = @companyId", new { companyId });
+        ErpManifest manifest;
+        try
+        {
+            manifest = ErpManifest.Parse(Encoding.UTF8.GetString(await storage.ReadBytesAsync(s, companyId, imp.ManifestObjectId!.Value)));
+        }
+        catch (DomainException ex)
+        {
+            await FailAsync(s, companyId, importId, ex.Code);
+            return;
+        }
+        var tmp = Path.Combine(Path.GetTempPath(), "ios-erp-" + Guid.NewGuid().ToString("N"));
+        await using var csv = new FileStream(tmp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.DeleteOnClose | FileOptions.Asynchronous);
+        await storage.ReadAsync(s, companyId, imp.FileObjectId, csv);
+        csv.Position = 0;
+
+        var snapshot = Guid.CreateVersion7();
+        var directions = manifest.Direction switch { "incoming" => new[] { "INCOMING" }, "outgoing" => new[] { "OUTGOING" }, _ => new[] { "INCOMING", "OUTGOING" } };
+        await s.ExecuteAsync("""
+            INSERT INTO app.source_snapshots (tenant_id, company_id, id, source, period_from, period_to, directions, posting_states, coverage_status, coverage_reason,
+              declared_count, original_object_id, manifest_object_id, manifest, source_system, created_by)
+            VALUES (app.tenant_id(), @companyId, @snapshot, 'ERP', @from, @to, @directions, @states, 'UNKNOWN', 'IMPORT_IN_PROGRESS', @declared, @file, @man,
+              @manifestJson::jsonb, @system, @u)
+            """, new
+        {
+            companyId, snapshot, from = manifest.PeriodFrom, to = manifest.PeriodTo, directions, states = manifest.PostingStates.Select(x => x.ToUpperInvariant()).ToArray(),
+            declared = manifest.RecordCount, file = imp.FileObjectId, man = imp.ManifestObjectId, manifestJson = DbSession.ToJson(new { manifest.Format, manifest.Completeness, manifest.Direction, manifest.RecordCount, manifest.PostingStates }),
+            system = manifest.SourceSystem.Length > 100 ? manifest.SourceSystem[..100] : manifest.SourceSystem, u = job.RequestedBy,
+        });
+
+        long accepted = 0;
+        ErpImportSummary summary;
+        // ERP rows share the original file: original_sha256 is the source file hash; row identity is (snapshot, external id).
+        var fileSha = await s.QuerySingleAsync<byte[]>("SELECT sha256 FROM app.objects WHERE company_id = @companyId AND id = @id", new { companyId, id = imp.FileObjectId });
+        try
+        {
+            using var importer = new ErpNeutralImporter(manifest, csv);
+            var batch = new List<DocumentToInsert>(Batch);
+            foreach (var r in importer.Rows())
+            {
+                batch.Add(new DocumentToInsert(Guid.CreateVersion7(), "ERP", imp.FileObjectId, fileSha, r.ExternalId, r.Document));
+                if (batch.Count == Batch)
+                {
+                    accepted += (await DocumentWriter.InsertBatchAsync(s, companyId, snapshot, batch, isDemo)).Count;
+                    batch.Clear();
+                }
+            }
+            accepted += (await DocumentWriter.InsertBatchAsync(s, companyId, snapshot, batch, isDemo)).Count;
+            summary = importer.Summary();
+        }
+        catch (DomainException ex)
+        {
+            await s.ExecuteAsync("UPDATE app.source_snapshots SET coverage_status = 'INCOMPLETE', coverage_reason = @code, completed_at = now() WHERE company_id = @companyId AND id = @snapshot",
+                new { code = ex.Code, companyId, snapshot });
+            await FailAsync(s, companyId, importId, ex.Code);
+            return;
+        }
+        var coverage = summary.CoverageStatus == "COMPLETE" && accepted == summary.Accepted ? "COMPLETE" : "INCOMPLETE";
+        var reason = coverage == "COMPLETE" ? null :
+            !summary.HashMatches ? "FILE_HASH_MISMATCH" : !summary.CountMatches ? "RECORD_COUNT_MISMATCH" : summary.Rejected.Count > 0 ? "ROWS_REJECTED" :
+            manifest.Completeness != "complete" ? "MANIFEST_DECLARES_PARTIAL" : "DUPLICATE_ROWS";
+        await s.ExecuteAsync("UPDATE app.source_snapshots SET coverage_status = @coverage, coverage_reason = @reason, record_count = @accepted, completed_at = now() WHERE company_id = @companyId AND id = @snapshot",
+            new { coverage, reason, accepted, companyId, snapshot });
+        await FinishAsync(s, companyId, importId, snapshot, summary.RowsRead, accepted,
+            summary.Rejected.Take(1000).Select(r => (object)new { row = r.RowNumber, code = r.Code, column = r.Column }).ToList());
+        await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), documents: accepted);
+        await OfficeService.MarkStepAsync(s, "first_import");
+    }
+
+    internal static async Task FinishAsync(DbSession s, Guid companyId, Guid importId, Guid? snapshot, long read, long accepted, IReadOnlyList<object> rejections)
+    {
+        await s.ExecuteAsync("""
+            UPDATE app.import_jobs SET status = @status, snapshot_id = @snapshot, rows_read = @read, rows_accepted = @accepted, rows_rejected = @rejected,
+              rejections = @rej::jsonb, finished_at = now() WHERE company_id = @companyId AND id = @importId
+            """, new
+        {
+            status = rejections.Count == 0 ? "COMPLETED" : "COMPLETED_WITH_REJECTIONS", snapshot, read, accepted, rejected = (long)rejections.Count,
+            rej = DbSession.ToJson(rejections), companyId, importId,
+        });
+        await s.AuditAsync("import.completed", "import", importId.ToString(), companyId, new { accepted, rejected = rejections.Count });
+    }
+
+    internal static async Task FailAsync(DbSession s, Guid companyId, Guid importId, string code)
+    {
+        await s.ExecuteAsync("UPDATE app.import_jobs SET status = 'FAILED', error_code = @code, finished_at = now() WHERE company_id = @companyId AND id = @importId",
+            new { code, companyId, importId });
+        await s.AuditAsync("import.failed", "import", importId.ToString(), companyId, new { code });
+    }
+}
