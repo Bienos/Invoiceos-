@@ -15,6 +15,9 @@ public interface IBlobStore
     Task PutAsync(string key, Stream content, CancellationToken ct);
     Task<Stream> OpenReadAsync(string key, CancellationToken ct);
     Task<bool> ExistsAsync(string key, CancellationToken ct);
+    /// <summary>Removes a blob (retention expiry, erasure after offboarding). Idempotent: deleting a missing key is not an error.
+    /// Callers must have removed or tombstoned every reference first; the store itself does not check references.</summary>
+    Task DeleteAsync(string key, CancellationToken ct);
     string Name { get; }
 }
 

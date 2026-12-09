@@ -1,0 +1,391 @@
+{
+  "startedUtc": "2026-12-09T02:49:41.8404142+00:00",
+  "finishedUtc": "2026-12-09T02:57:26.2244199+00:00",
+  "machine": {
+    "cpus": "4",
+    "os": "Ubuntu 24.04.5 LTS",
+    "dotnet": "10.0.15",
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "memoryMb": "16087"
+  },
+  "postgresVersion": "17.12",
+  "imports": [
+    {
+      "label": "erp_1000",
+      "kind": "ERP_NEUTRAL",
+      "records": 1000,
+      "fileBytes": 51103,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 1000,
+      "rowsRejected": 0,
+      "uploadMs": 55,
+      "totalSeconds": 1.36,
+      "recordsPerSecond": 735,
+      "phase": {
+        "apiPeakRssMb": 140,
+        "workerPeakRssMb": 95,
+        "apiCpuSeconds": 0.8,
+        "workerCpuSeconds": 0.3,
+        "wallSeconds": 1.4
+      }
+    },
+    {
+      "label": "erp_10000",
+      "kind": "ERP_NEUTRAL",
+      "records": 10000,
+      "fileBytes": 537360,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 27,
+      "totalSeconds": 3.39,
+      "recordsPerSecond": 2950,
+      "phase": {
+        "apiPeakRssMb": 146,
+        "workerPeakRssMb": 166,
+        "apiCpuSeconds": 1.1,
+        "workerCpuSeconds": 1.5,
+        "wallSeconds": 3.4
+      }
+    },
+    {
+      "label": "erp_100000",
+      "kind": "ERP_NEUTRAL",
+      "records": 100000,
+      "fileBytes": 5579930,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 100000,
+      "rowsRejected": 0,
+      "uploadMs": 63,
+      "totalSeconds": 13.96,
+      "recordsPerSecond": 7163,
+      "phase": {
+        "apiPeakRssMb": 155,
+        "workerPeakRssMb": 364,
+        "apiCpuSeconds": 1.5,
+        "workerCpuSeconds": 1.6,
+        "wallSeconds": 14
+      }
+    },
+    {
+      "label": "xml_zip_1",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9961220,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 46,
+      "totalSeconds": 13.32,
+      "recordsPerSecond": 751,
+      "phase": {
+        "apiPeakRssMb": 163,
+        "workerPeakRssMb": 433,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 9.5,
+        "wallSeconds": 13.3
+      }
+    },
+    {
+      "label": "xml_zip_2",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9975337,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 51,
+      "totalSeconds": 40.02,
+      "recordsPerSecond": 250,
+      "phase": {
+        "apiPeakRssMb": 184,
+        "workerPeakRssMb": 451,
+        "apiCpuSeconds": 0.8,
+        "workerCpuSeconds": 8.3,
+        "wallSeconds": 40
+      }
+    },
+    {
+      "label": "xml_zip_3",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9976734,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 67,
+      "totalSeconds": 18.01,
+      "recordsPerSecond": 555,
+      "phase": {
+        "apiPeakRssMb": 184,
+        "workerPeakRssMb": 443,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 10.8,
+        "wallSeconds": 18
+      }
+    },
+    {
+      "label": "xml_zip_4",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9975647,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 63,
+      "totalSeconds": 16.21,
+      "recordsPerSecond": 617,
+      "phase": {
+        "apiPeakRssMb": 185,
+        "workerPeakRssMb": 461,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 9.4,
+        "wallSeconds": 16.2
+      }
+    },
+    {
+      "label": "xml_zip_5",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9976338,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 44,
+      "totalSeconds": 17.99,
+      "recordsPerSecond": 556,
+      "phase": {
+        "apiPeakRssMb": 186,
+        "workerPeakRssMb": 455,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 9.9,
+        "wallSeconds": 18
+      }
+    },
+    {
+      "label": "xml_zip_6",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9976601,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 71,
+      "totalSeconds": 17.49,
+      "recordsPerSecond": 572,
+      "phase": {
+        "apiPeakRssMb": 197,
+        "workerPeakRssMb": 455,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 9.8,
+        "wallSeconds": 17.5
+      }
+    },
+    {
+      "label": "xml_zip_7",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9976654,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 60,
+      "totalSeconds": 17.99,
+      "recordsPerSecond": 556,
+      "phase": {
+        "apiPeakRssMb": 198,
+        "workerPeakRssMb": 461,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 10.2,
+        "wallSeconds": 18
+      }
+    },
+    {
+      "label": "xml_zip_8",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9976601,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 62,
+      "totalSeconds": 18.24,
+      "recordsPerSecond": 548,
+      "phase": {
+        "apiPeakRssMb": 198,
+        "workerPeakRssMb": 461,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 10.3,
+        "wallSeconds": 18.2
+      }
+    },
+    {
+      "label": "xml_zip_9",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9976316,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 58,
+      "totalSeconds": 17.99,
+      "recordsPerSecond": 556,
+      "phase": {
+        "apiPeakRssMb": 198,
+        "workerPeakRssMb": 447,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 10.3,
+        "wallSeconds": 18
+      }
+    },
+    {
+      "label": "xml_zip_10",
+      "kind": "MANUAL_XML",
+      "records": 10000,
+      "fileBytes": 9973310,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 10000,
+      "rowsRejected": 0,
+      "uploadMs": 55,
+      "totalSeconds": 18,
+      "recordsPerSecond": 556,
+      "phase": {
+        "apiPeakRssMb": 198,
+        "workerPeakRssMb": 459,
+        "apiCpuSeconds": 0.4,
+        "workerCpuSeconds": 10.6,
+        "wallSeconds": 18
+      }
+    },
+    {
+      "label": "erp_for_recon",
+      "kind": "ERP_NEUTRAL",
+      "records": 100000,
+      "fileBytes": 5589930,
+      "status": "COMPLETED",
+      "errorCode": null,
+      "rowsAccepted": 100000,
+      "rowsRejected": 0,
+      "uploadMs": 29,
+      "totalSeconds": 14.59,
+      "recordsPerSecond": 6854,
+      "phase": {
+        "apiPeakRssMb": 198,
+        "workerPeakRssMb": 456,
+        "apiCpuSeconds": 0.3,
+        "workerCpuSeconds": 1.1,
+        "wallSeconds": 14.6
+      }
+    }
+  ],
+  "recon": {
+    "status": "COMPLETED",
+    "findings": 200000,
+    "totalSeconds": 34.38,
+    "phase": {
+      "apiPeakRssMb": 199,
+      "workerPeakRssMb": 1344,
+      "apiCpuSeconds": 0.4,
+      "workerCpuSeconds": 13,
+      "wallSeconds": 34.4
+    }
+  },
+  "latency": {
+    "sessions": 20,
+    "durationSeconds": 60,
+    "warmupSeconds": 10,
+    "requests": 9204,
+    "errors": 0,
+    "statusCounts": {
+      "200": 9204
+    },
+    "throughputPerSecond": 153.4,
+    "overall": {
+      "count": 9204,
+      "p50": 19.2,
+      "p95": 73.3,
+      "p99": 102.4,
+      "max": 165.2,
+      "mean": 26.3
+    },
+    "byRequest": {
+      "documents_deep_page": {
+        "count": 3854,
+        "p50": 19.1,
+        "p95": 37.7,
+        "p99": 48.2,
+        "max": 71.1,
+        "mean": 21.3
+      },
+      "documents_filtered": {
+        "count": 1102,
+        "p50": 32.5,
+        "p95": 63.8,
+        "p99": 82.9,
+        "max": 119.9,
+        "mean": 35.6
+      },
+      "documents_first_page": {
+        "count": 1050,
+        "p50": 19.9,
+        "p95": 38.3,
+        "p99": 49.9,
+        "max": 66.1,
+        "mean": 22
+      },
+      "documents_search": {
+        "count": 1055,
+        "p50": 7.6,
+        "p95": 16,
+        "p99": 22.6,
+        "max": 25.8,
+        "mean": 8.4
+      },
+      "findings_queue": {
+        "count": 1049,
+        "p50": 7.5,
+        "p95": 16.5,
+        "p99": 22.1,
+        "max": 36.7,
+        "mean": 8.5
+      },
+      "today": {
+        "count": 1094,
+        "p50": 68.1,
+        "p95": 109.1,
+        "p99": 140.8,
+        "max": 165.2,
+        "mean": 72.8
+      }
+    },
+    "phase": {
+      "apiPeakRssMb": 222,
+      "workerPeakRssMb": 1342,
+      "apiCpuSeconds": 20.8,
+      "workerCpuSeconds": 0.1,
+      "wallSeconds": 70.2
+    }
+  },
+  "databaseSize": "995 MB",
+  "api": {
+    "peakRssMb": 222,
+    "cpuSeconds": 32.2
+  },
+  "worker": {
+    "peakRssMb": 1344,
+    "cpuSeconds": 117
+  }
+}

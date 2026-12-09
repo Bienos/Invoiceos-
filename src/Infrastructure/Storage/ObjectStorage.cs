@@ -43,6 +43,13 @@ public sealed class FileSystemBlobStore : IBlobStore
         Task.FromResult<Stream>(new FileStream(PathFor(key), FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous));
 
     public Task<bool> ExistsAsync(string key, CancellationToken ct) => Task.FromResult(File.Exists(PathFor(key)));
+
+    public Task DeleteAsync(string key, CancellationToken ct)
+    {
+        var path = PathFor(key);
+        File.Delete(path); // no exception when the file does not exist
+        return Task.CompletedTask;
+    }
 }
 
 public sealed record StoredObject(Guid Id, Guid CompanyId, string Kind, byte[] Sha256, long Size, string ContentType)

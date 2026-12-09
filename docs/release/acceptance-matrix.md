@@ -114,7 +114,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Non-owner FORCE RLS, no BYPASSRLS runtime | Verified | `TenantIsolationTests` |
 | Envelope encryption, KMS reference | Verified (code) | `StorageTests`, `AwsKmsMasterKeyProviderTests` (fake KMS client; real KMS not called) |
 | Key rotation/revocation | Gap (partial) | Data Protection and gateway keys rotate; master-key re-wrap and tenant-key rotation missing (OPS-3, OPS-4) |
-| S3 object storage, blob deletion | Gap | G-2 |
+| Object storage deletion (retention/erasure) | Gap (partial) | `IBlobStore.DeleteAsync` implemented and tested (`StorageTests`); retention/erasure job missing (G-2, OPS-6); EFS-backed store in IaC, no S3 adapter |
 | Audit tamper detection | Verified, with gap | hash chain verified; actor fields forgeable by roles with INSERT (G-4) |
 | IaC with no apply | Verified offline | `infra/aws`, `terraform test` (mocked provider) |
 | CI with tests, scans, SBOM | Implemented | `.github/workflows/ci.yml` (not yet run on GitHub) |

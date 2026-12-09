@@ -30,17 +30,17 @@ Measured on 4 vCPU Xeon 2.3 GHz, PostgreSQL 17 on the same machine (benchmark 20
 |---|---|---|
 | FA(3) XML import (ZIP of 10 000 documents, 9.5 MB) | ≈ 600–670 documents/s, ≈ 8.5 worker CPU-s per 10 000 | ≈ 0.85 ms worker CPU |
 | Neutral ERP import (100 000 rows) | ≈ 7 000 records/s | ≈ 0.02 ms worker CPU |
-| Reconciliation, 100 000 KSeF-side + 100 000 ERP-side documents | single run, see benchmark report | — |
-| Database size | 1 078 MB after 311 000 documents + 200 000 findings + events | ≈ 3.5 KB per document incl. indexes and findings |
+| Reconciliation, 100 000 KSeF-side + 100 000 ERP-side documents | 34.4 s, 13 worker CPU-s, peak RSS 1.34 GB | ≈ 0.07 ms worker CPU |
+| Database size | 995 MB after 311 000 documents + 200 000 findings + events | ≈ 3.2 KB per document incl. indexes and findings |
 | Original blobs | ≈ 1 KB per FA(3) document (compressed source) | ≈ 1 KB |
 
 At the largest hypothesised plan (PRO: 300 companies × 300 documents = 90 000 documents / month) one office needs about
-**80 worker CPU-seconds** of XML import per month, about **300 MB** of database growth per month and about **90 MB** of blobs.
+**80 worker CPU-seconds** of XML import per month, about **290 MB** of database growth per month and about **90 MB** of blobs.
 Compute per office is negligible against the fixed stack; **database storage growth and retention are the variable cost that
 matters**:
 
 - RDS gp3 Multi-AZ storage: 0.274 USD per GB-month (verified) → ≈ 0.08 USD per month per PRO-sized office per month of retained
-  history, accumulating. Ten years of retained PRO-sized history ≈ 36 GB ≈ 10 USD / month for that office.
+  history, accumulating. Ten years of retained PRO-sized history ≈ 35 GB ≈ 10 USD / month for that office.
 - Backups double that order of magnitude depending on PITR window and snapshot retention.
 
 ## 3. Break-even (illustrative)
@@ -60,12 +60,12 @@ corporate overhead. The model therefore shows only that **infrastructure is not 
 
 Derived from measurements, to be confirmed on the target hardware:
 
-- **List/search latency**: p95 ≤ 103 ms at 311 000 documents with 20 concurrent sessions on the local machine; the 500 ms target
+- **List/search latency**: p95 ≤ 110 ms per endpoint (73 ms overall) at 311 000 documents with 20 concurrent sessions on the local machine; the 500 ms target
   leaves headroom. Re-measure on RDS before raising the tenant count past the benchmarked volume.
-- **Worker memory**: reconciliation holds both sides of a company-period in memory (peak ≈ 1.8 GB at 200 000 documents).
+- **Worker memory**: reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200 000 documents in the final run, 1.79 GB in a run that included a failed attempt).
   The Fargate worker is sized at 4 GB for this reason. A single company-period beyond ≈ 400 000 documents needs either a larger
   task or a streaming reconciliation (not implemented).
-- **Database**: storage, not CPU, grows first (≈ 3.5 KB per document). db.m7g.large is adequate for the benchmarked volume;
+- **Database**: storage, not CPU, grows first (≈ 3.2 KB per document). db.m7g.large is adequate for the benchmarked volume;
   scale vertically before any sharding.
 
 ## 5. Assumptions to revisit with real data

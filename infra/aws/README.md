@@ -233,7 +233,7 @@ Savings Plans/Reserved Instances and free tiers are not included. 730 hours/mont
 | Component | Assumption | Unit price (verified) | ≈ USD/month |
 |-----------|------------|-----------------------|------------:|
 | Fargate api | 2 tasks × 1 vCPU / 2 GB, x86 | $0.04656 vCPU-h, $0.00511 GB-h | 82.90 |
-| Fargate worker | 1 × 1 vCPU / 4 GB (measured peak 1.8 GB reconciling 200k documents, see `docs/perf`) | same | 48.91 |
+| Fargate worker | 1 × 1 vCPU / 4 GB (measured peak 1.3–1.8 GB reconciling 200k documents, see `docs/perf`) | same | 48.91 |
 | Fargate gateways | 2 × 0.5 vCPU / 1 GB | same | 41.45 |
 | Fargate migrator | a few minutes per release | same | < 0.10 |
 | RDS PostgreSQL | db.m7g.large Multi-AZ | $0.401 /h | 292.73 |

@@ -18,13 +18,13 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP4 | API/BFF (OIDC cookie + CSRF, Dev auth for local/tests only), authz, endpoints for all modules, OpenAPI contract + drift test | done |
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
 | WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
-| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; E2E suite written (`web/e2e`), full green run pending after the OIDC cookie fix; benchmark harness `tools/Bench` done, full run in progress |
-| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI workflow committed (`.github/workflows/ci.yml`, not yet run on GitHub); IaC, ops/security docs, acceptance matrix in progress |
+| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; E2E suite written (`web/e2e`), full green run pending after the OIDC cookie fix; benchmarks measured (`docs/perf/benchmark-report.md`) |
+| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI workflow committed (not yet run on GitHub); `infra/aws` Terraform validated + `terraform test` 6/6 (mocked provider, never applied); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
 
 ## Verified results (exact commands)
 ```
 dotnet build InvoiceOS.sln              # 0 errors (analyzers as errors)
-cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 148, Errors: 0, Failed: 0, Skipped: 0 (2026-12-09)
+cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 148, Errors: 0, Failed: 0, Skipped: 0 (2026-12-09, commit de77fb6)
 ```
 Covered by these tests:
 - FA(3) builder: generated XML for VAT 23%, multi-rate + zw, correction (KOR, by difference with StanPrzed) validates against the official `schemat_FA(3)_v1-0E.xsd` (offline, no network resolution); deterministic hash; official SDK sample validates.
@@ -37,7 +37,8 @@ Covered by these tests:
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 57 + 1 (FindingDocumentLinkTests, run separately), Errors: 0, Failed: 0, Skipped: 0 (external PostgreSQL 17, 2026-12-09)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 66, Errors: 0, Failed: 0, Skipped: 0, 43 s (Testcontainers PostgreSQL 17, 2026-12-09, commit de77fb6)
+# AWS credentials present in the sandbox environment are never used: tests and terraform run with AWS_* variables unset.
 # gateway flow class repeated 3x: 7/7 each run
 ```
 Covered: migrations recorded + checksummed + idempotent re-run; runtime roles not superuser/BYPASSRLS; every app table has RLS and all tenant
@@ -77,6 +78,12 @@ DEMO simulator only — no MF environment is contacted):
 - Regression: audit-detail guard no longer rejects SHA-256 hex containing ten consecutive digits (previously made ~1 in 20 invoice validations
   fail with 500); bare NIP/IBAN-like values are still refused.
 
+## Benchmarks (measured, `docs/perf/benchmark-report.md`)
+4 vCPU / 16 GB, PostgreSQL 17 on the same host, synthetic data, 0 errors. ERP neutral import 10k rows 3.4 s, 100k rows 14.0 s; FA(3) XML
+ZIP 10k documents median 18 s; reconciliation 100k × 100k → 200k findings in 34.4 s (worker peak 1.34 GB); 20 concurrent users on 311k
+documents / 200k findings: p95 73 ms overall, worst endpoint p95 109 ms (Today dashboard). Targets (10k < 5 min, p95 < 500 ms) met locally;
+not yet measured on RDS/Fargate.
+
 ## Recent fixes (2026-12-08/09) — found by testing, not assumed
 - Import correctness (17 defects, ERP neutral + bank CSV/camt.053): exact 200-column limit, strict UTF-8 readers (BOM skipped, UTF-16/NUL rejected),
   strict manifest (nulls/duplicates rejected, period required), rows outside declared scope rejected, duplicate check only against accepted ids,
@@ -95,11 +102,32 @@ DEMO simulator only — no MF environment is contacted):
 - Compose images: api 360 MB, worker/migrator 358 MB, gateways 377 MB (foreign native runtimes pruned per TARGETARCH). Keycloak login through the
   API verified: session `{"authenticated":true,"mode":"Oidc","mfa":true}` (password + TOTP, `amr` checked by the API).
 
+- Webhook inbox (threat model F-1): a delivery that failed after the inbox insert used to be acknowledged as DUPLICATE on retry. Now a
+  claim with expiry (0018); the processed mark is written in the same transaction as the subscription change; overlapping deliveries get
+  409 IN_PROGRESS; a known event id with a different payload is rejected. Inbox rows were readable by every tenant (`USING (true)`);
+  0019 limits them to the system context and the event's own tenant, with FORCE RLS (`WebhookInboxTests`).
+- KMS master key: `AwsKmsMasterKeyProvider` (encryption context pinned, key id pinned on decrypt); Production refuses a local master key
+  or an absence-proof delay under 30 min, in API and worker (`ProductionGuards`). Terraform passes the KMS key ARN; IAM allows only
+  Encrypt/Decrypt with the `invoiceos:context` encryption-context key.
+- Search and exception queue under RLS (0017): prefix search rewritten with leakproof operators and `text_pattern_ops` indexes; queue
+  ordered by a generated severity rank with matching partial indexes. Benchmark p95 dropped from 1.9 s / 4.9 s to 17 ms / 16 ms.
+- Reconciliation at 200k documents: documents streamed, findings merged 5 000 per statement; worker client command timeout aligned
+  with the worker role's 300 s server limit (was Npgsql's 30 s default); foreign-key checks from `finding_events` /
+  `finding_document_links` became quadratic when `app.findings` had no statistics for the company (index on (tenant, company) chosen
+  over the primary key): the worker now runs `ANALYZE app.findings` after the first chunk of a large merge (0020, MAINTAIN grant).
+  Reproduced in isolation: chunks 1.6 → 10.5 s before, ≈ 0.6 s after.
+
 ## Known gaps (truthful dispositions, not done)
 - PDF visualization of invoices: not implemented.
 - Monthly document volume allowance per plan: computed for display, not enforced.
 - UPO fetch-later job when the UPO is not available at acceptance: not implemented.
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
+- Open security/operations items from the threat model and runbooks: no S3 blob store and no blob deletion (G-2), audit actor fields
+  forgeable by roles with INSERT (G-4), `ObjectCipher` needs crypto review (F-6), no server-side session revocation (F-10), no master-key
+  re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure or job-table cleanup jobs (OPS-6), no operator API for outage
+  declarations (OPS-5), no job-backlog metric or worker health endpoint, IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
+- Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
+- Playwright E2E journey not yet green against the rebuilt Compose stack.
 
 ## Unavailable integrations / external blockers
 - KSeF credentials (token or certificate with an NIP context) for MF TEST/PROD: not available. The SDK adapter (`src/KsefGatewayCore/SdkKsefAdapter.cs`)
@@ -122,6 +150,5 @@ DEMO simulator only — no MF environment is contacted):
 - Gateway export payload retention: 24 h (sealed at rest, purged by the read gateway).
 
 ## Next work
-Full benchmark report (docs/perf), green E2E run on the rebuilt Compose stack, Terraform AWS EU (no apply) with validation and misconfiguration
-scan, threat model / privacy / incident / runbooks with a real restore drill, cost model from measured numbers, acceptance matrix and release
-checklist.
+Green E2E run on the rebuilt Compose stack; open items in the Known gaps list (G-2 S3 blob store + deletion first, then session revocation,
+retention jobs, operator APIs, metrics); first CI run on GitHub; everything in `docs/release/release-checklist.md` that needs external parties.

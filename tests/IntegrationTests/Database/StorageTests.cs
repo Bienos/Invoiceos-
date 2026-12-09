@@ -12,6 +12,33 @@ namespace InvoiceOS.IntegrationTests.Database;
 public class StorageTests(PostgresFixture db)
 {
     [Fact]
+    public async Task Filesystem_blob_delete_is_idempotent_and_confined_to_the_root()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), "ios-blob-" + Guid.NewGuid().ToString("N"));
+        var outside = root + "-outside.txt";
+        try
+        {
+            var store = new InvoiceOS.Infrastructure.Storage.FileSystemBlobStore(root);
+            await store.PutAsync("t/a/c/b/x", new MemoryStream([1, 2, 3]), ct);
+            Assert.True(await store.ExistsAsync("t/a/c/b/x", ct));
+            await store.DeleteAsync("t/a/c/b/x", ct);
+            Assert.False(await store.ExistsAsync("t/a/c/b/x", ct));
+            await store.DeleteAsync("t/a/c/b/x", ct); // second delete: no error
+
+            await File.WriteAllTextAsync(outside, "keep", ct);
+            foreach (var bad in new[] { "../" + Path.GetFileName(outside), "/etc/passwd", "t\\x" })
+                await Assert.ThrowsAsync<ArgumentException>(() => store.DeleteAsync(bad, ct));
+            Assert.True(File.Exists(outside));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            if (File.Exists(outside)) File.Delete(outside);
+        }
+    }
+
+    [Fact]
     public async Task Encrypted_roundtrip_large_object_and_ciphertext_does_not_contain_plaintext()
     {
         var ct = TestContext.Current.CancellationToken;
