@@ -124,8 +124,15 @@ services:
       <<: *platform
       DOTNET_ENVIRONMENT: Development
       Database__Worker: "Host=postgres;Database=invoiceos;Username=invoiceos_worker;Password=synthetic-worker-local-001;Gss Encryption Mode=Disable"
+      Logging__Console__FormatterName: json   # same as the AWS deployment: one JSON object per line (CloudWatch metric filters)
     volumes: ["blobs:/data/blobs"]
     depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "dotnet", "InvoiceOS.Worker.dll", "--healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
   api:
     <<: *dotnet

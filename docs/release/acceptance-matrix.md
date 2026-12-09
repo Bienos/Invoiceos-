@@ -80,7 +80,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Subscription | No card storage | Verified by design | hosted checkout; inbox stores only ids and payload hash |
 | Operations | No secrets/payload in logs | Verified (partial) | redaction tests in `CommonTests`; worker logs only codes; full log audit is part of the pentest |
 | Operations | Restore/rollback drill | Verified locally | `docs/operations/drills/2026-12-restore-drill.md`; platform PITR not drilled |
-| Operations | Health and alerting | Implemented, partially | health endpoints; CloudWatch alarms in `infra/aws/monitoring.tf`; job-backlog metric and worker health endpoint missing |
+| Operations | Health and alerting | Implemented, partially | health endpoints; CloudWatch alarms in `infra/aws/monitoring.tf` incl. job backlog age, silent worker and dead jobs; worker heartbeat health check (`WorkerHealthTests`, Terraform test); gateways have no container health check |
 | Operations | Measured latency/throughput/cost | Verified locally | `docs/perf/benchmark-report.md`, `docs/perf/cost-model.md` |
 | Operations | Vulnerability scans | Implemented | CI jobs `security`, `images`, `codeql`, npm audit, vulnerable NuGet |
 | UX | Keyboard navigation, accessibility | Verified (automated scope) | axe checks on every journey page: 0 violations; component tests; manual screen-reader/keyboard audit not done |

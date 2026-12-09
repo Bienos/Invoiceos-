@@ -54,6 +54,12 @@ variable "command" {
   default     = null
 }
 
+variable "health_check_command" {
+  description = "Container health check command in ECS form, e.g. [\"CMD\", \"dotnet\", \"X.dll\", \"--healthcheck\"] (null = none)."
+  type        = list(string)
+  default     = null
+}
+
 variable "container_port" {
   description = "HTTP port (null for processes without a listener)."
   type        = number

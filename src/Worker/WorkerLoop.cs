@@ -12,6 +12,8 @@ public sealed class WorkerLoopOptions
     public int IdleDelayMs { get; set; } = 2000;
     /// <summary>Scheduler tick interval (recurring jobs, maintenance).</summary>
     public int SchedulerIntervalSeconds { get; set; } = 30;
+    /// <summary>Heartbeat file checked by <c>--healthcheck</c> (see WorkerHealth).</summary>
+    public string HeartbeatFile { get; set; } = WorkerHealth.DefaultFile;
 }
 
 /// <summary>Claims and runs jobs until stopped. Each job runs under its own fenced lease; a crash mid-job leaves the lease to expire and the
@@ -27,6 +29,12 @@ public sealed class WorkerLoop(JobRunner runner, JobScheduler scheduler, IOption
         var suffix = $":{processId}:{instance:N}";
         var host = machineName.Length > 100 - suffix.Length ? machineName[..(100 - suffix.Length)] : machineName;
         return host + suffix;
+    }
+
+    private void Heartbeat(string path)
+    {
+        try { WorkerHealth.Beat(path, DateTimeOffset.UtcNow); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning("Heartbeat write failed: {Type}", e.GetType().Name); }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -45,6 +53,7 @@ public sealed class WorkerLoop(JobRunner runner, JobScheduler scheduler, IOption
                     nextTick = DateTimeOffset.UtcNow.AddSeconds(Math.Max(5, o.SchedulerIntervalSeconds));
                 }
                 ran = await runner.RunOnceAsync(_workerId, Math.Clamp(o.BatchSize, 1, 100), stoppingToken);
+                Heartbeat(o.HeartbeatFile);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

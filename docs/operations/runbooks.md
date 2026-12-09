@@ -168,6 +168,14 @@ Facts: `app.claim_jobs` requeues `RUNNING` jobs whose lease expired, or dead-let
 extend leases. A worker that lost its lease cannot commit (`JOB_FENCE_LOST`). Deferrals are capped at 1000 → `DEAD`
 (`DEFERRAL_LIMIT`).
 
+Signals (migration 0024, `infra/aws/monitoring.tf`): every scheduler tick (30 s) the worker logs one JSON line with
+`"EventId":4100` and `State` = `{Ready, Deferred, Running, Dead24h, OldestReadySeconds}` (counts only, from `app.job_backlog()`;
+deferred jobs are not backlog). Alarm `…-job-backlog-age` fires when the oldest runnable job waited > 900 s **or no line arrived for
+15 minutes** (worker scheduler not running); alarm `…-job-dead` ("Dead jobs") fires when a job became DEAD in the last 24 h. The worker
+container is unhealthy (ECS replaces it) when its loop heartbeat (`/tmp/invoiceos-worker.heartbeat`, checked by
+`dotnet InvoiceOS.Worker.dll --healthcheck`) is older than 900 s. Example line verified from the local Compose worker on 2026-12-09:
+`{"EventId":4100,"LogLevel":"Information","Category":"InvoiceOS.Infrastructure.Jobs.JobScheduler","Message":"Job backlog ready=0 deferred=6 …","State":{"Ready":0,"Deferred":6,…}}`
+
 Diagnosis (admin or owner; `app.jobs` RLS is not forced, so the owner sees all rows):
 ```sql
 SELECT status, kind, count(*), min(created_at) AS oldest FROM app.jobs WHERE status IN ('QUEUED','RUNNING','DEAD') GROUP BY 1,2;  -- = app.job_stats()

@@ -19,7 +19,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
 | WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
 | WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (7/7, axe 0 violations, no CSP violations); benchmarks measured (`docs/perf/benchmark-report.md`) |
-| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI workflow committed (not yet run on GitHub); `infra/aws` Terraform validated + `terraform test` 6/6 (mocked provider, never applied); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
+| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI workflow committed (not yet run on GitHub); `infra/aws` Terraform validated + `terraform test` 7/7 (mocked provider, never applied); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
 
 ## Verified results (exact commands)
 ```
@@ -48,7 +48,7 @@ returned 500; Keycloak now has a readiness healthcheck and the API waits for it.
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 78, Errors: 0, Failed: 0, Skipped: 0, 42 s (Testcontainers PostgreSQL 17, 2026-12-09, retention commit)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 80, Errors: 0, Failed: 0, Skipped: 0, 45 s (Testcontainers PostgreSQL 17, 2026-12-09, job-backlog commit)
 # AWS credentials present in the sandbox environment are never used: tests and terraform run with AWS_* variables unset.
 # gateway flow class repeated 3x: 7/7 each run
 ```
@@ -141,10 +141,13 @@ not yet measured on RDS/Fargate.
   (`AuditActorBindingTests`, 3 tests).
 - Retention maintenance (migration 0023, worker scheduler, hourly): finished jobs of re-runnable kinds purged after 30 days
   (configurable, minimum 7; financial-write job rows kept), blobs of expired unheld exports erased with a tombstone (`RetentionTests`, 3 tests).
+- Job backlog metric and worker liveness (migration 0024): JSON `JobBacklog` log line every scheduler tick, CloudWatch metric filters and
+  alarms (backlog age > 900 s or silent worker; dead jobs); worker `--healthcheck` on a loop heartbeat, wired in Compose and ECS
+  (`WorkerHealthTests`, 2 tests; Terraform test `worker_liveness_and_job_backlog_are_monitored`; Compose worker reported healthy).
 - Open security/operations items from the threat model and runbooks: no retention job using blob deletion and no S3 adapter (G-2), no external
   anchor for the audit hash-chain head (G-4 residual), `ObjectCipher` needs crypto review (F-6), no master-key
   re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), no operator API for outage
-  declarations (OPS-5), no job-backlog metric or worker health endpoint, IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
+  declarations (OPS-5), no gateway container health check, IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
   audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.

@@ -44,6 +44,9 @@ locals {
       portMappings = var.container_port == null ? [] : [{ containerPort = var.container_port, protocol = "tcp", name = "http" }]
     },
     var.command == null ? {} : { command = var.command },
+    var.health_check_command == null ? {} : {
+      healthCheck = { command = var.health_check_command, interval = 30, timeout = 10, retries = 3, startPeriod = 60 }
+    },
   )
 }
 

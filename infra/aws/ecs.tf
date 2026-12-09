@@ -83,6 +83,8 @@ locals {
     Platform__KmsKeyId     = aws_kms_key.this["app"].arn
     Gateways__ReadBaseUrl  = local.gateway_read_url
     Gateways__WriteBaseUrl = local.gateway_write_url
+    # One JSON object per log line: CloudWatch metric filters (monitoring.tf) read EventId/State fields.
+    Logging__Console__FormatterName = "json"
   }
   platform_secrets = merge(
     {
@@ -136,6 +138,8 @@ locals {
       repo    = "worker"
       command = null
       port    = null
+      # Heartbeat written by the job loop; stale after 900 s (longer than any single round) → ECS replaces the task.
+      health_check = ["CMD", "dotnet", "InvoiceOS.Worker.dll", "--healthcheck"]
       environment = merge(local.platform_env, {
         DOTNET_ENVIRONMENT = var.aspnetcore_environment
       })
@@ -252,18 +256,19 @@ module "svc" {
   source   = "./modules/fargate_service"
   for_each = local.service_defs
 
-  name_prefix        = local.name
-  service_key        = each.key
-  account_id         = local.account_id
-  region             = var.region
-  cluster_arn        = aws_ecs_cluster.this.arn
-  image              = each.value.image
-  ecr_repository_arn = aws_ecr_repository.this[each.value.repo].arn
-  cpu                = try(var.services[each.key].cpu, 512)
-  memory             = try(var.services[each.key].memory, 1024)
-  cpu_architecture   = var.cpu_architecture
-  command            = each.value.command
-  container_port     = each.value.port
+  name_prefix          = local.name
+  service_key          = each.key
+  account_id           = local.account_id
+  region               = var.region
+  cluster_arn          = aws_ecs_cluster.this.arn
+  image                = each.value.image
+  ecr_repository_arn   = aws_ecr_repository.this[each.value.repo].arn
+  cpu                  = try(var.services[each.key].cpu, 512)
+  memory               = try(var.services[each.key].memory, 1024)
+  cpu_architecture     = var.cpu_architecture
+  command              = each.value.command
+  container_port       = each.value.port
+  health_check_command = try(each.value.health_check, null)
 
   environment          = each.value.environment
   secrets              = each.value.secrets

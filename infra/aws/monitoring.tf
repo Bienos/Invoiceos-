@@ -1,5 +1,6 @@
 # Alarms → SNS. Either an existing topic (alarm_sns_topic_arn) or a KMS-encrypted topic created here.
-# Job/queue backlog: the application does not yet publish a backlog metric (jobs live in PostgreSQL); see README "Monitoring gaps".
+# Job/queue backlog: the worker logs a JSON "JobBacklog" line (EventId 4100) every scheduler tick; metric filters below turn it
+# into metrics. Worker liveness: container health check on the loop heartbeat (ecs.tf).
 
 resource "aws_sns_topic" "alarms" {
   count             = var.alarm_sns_topic_arn == null ? 1 : 0
@@ -198,4 +199,66 @@ resource "aws_cloudwatch_event_target" "ecs_task_stopped" {
     }
     input_template = "\"InvoiceOS task stopped: <group> <code> (<reason>) <task>\""
   }
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Job queue (worker log metric filters on the EventId 4100 "JobBacklog" line; verified shape in docs/operations/runbooks.md)
+# ---------------------------------------------------------------------------------------------------------------------
+locals {
+  job_metrics_namespace = "InvoiceOS/${local.name}"
+}
+
+resource "aws_cloudwatch_log_metric_filter" "job_oldest_ready" {
+  name           = "${local.name}-job-oldest-ready-seconds"
+  log_group_name = module.svc["worker"].log_group_name
+  pattern        = "{ $.EventId = 4100 }"
+  metric_transformation {
+    name      = "JobOldestReadySeconds"
+    namespace = local.job_metrics_namespace
+    value     = "$.State.OldestReadySeconds"
+    unit      = "Seconds"
+  }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "job_dead" {
+  name           = "${local.name}-job-dead-24h"
+  log_group_name = module.svc["worker"].log_group_name
+  pattern        = "{ $.EventId = 4100 }"
+  metric_transformation {
+    name      = "JobDead24h"
+    namespace = local.job_metrics_namespace
+    value     = "$.State.Dead24h"
+    unit      = "Count"
+  }
+}
+
+# Missing data is breaching: no backlog line for 15 minutes means the worker scheduler is not running.
+resource "aws_cloudwatch_metric_alarm" "job_backlog_age" {
+  alarm_name          = "${local.name}-job-backlog-age"
+  alarm_description   = "Oldest runnable job waited more than ${var.job_backlog_alarm_seconds} s, or the worker stopped reporting."
+  namespace           = local.job_metrics_namespace
+  metric_name         = "JobOldestReadySeconds"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = var.job_backlog_alarm_seconds
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = [local.alarm_topic]
+  ok_actions          = [local.alarm_topic]
+}
+
+resource "aws_cloudwatch_metric_alarm" "job_dead" {
+  alarm_name          = "${local.name}-job-dead"
+  alarm_description   = "At least one job exhausted its attempts in the last 24 h (status DEAD): see runbook \"Dead jobs\"."
+  namespace           = local.job_metrics_namespace
+  metric_name         = "JobDead24h"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [local.alarm_topic]
+  ok_actions          = [local.alarm_topic]
 }

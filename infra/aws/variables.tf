@@ -436,3 +436,13 @@ variable "budget_notification_emails" {
   type        = list(string)
   default     = []
 }
+
+variable "job_backlog_alarm_seconds" {
+  description = "Alarm when the oldest runnable job has waited longer than this (seconds)."
+  type        = number
+  default     = 900
+  validation {
+    condition     = var.job_backlog_alarm_seconds >= 60
+    error_message = "job_backlog_alarm_seconds must be at least 60."
+  }
+}

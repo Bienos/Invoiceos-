@@ -222,8 +222,21 @@ public sealed class JobRunner(
 }
 
 /// <summary>Periodic producers (cross-tenant, through SECURITY DEFINER functions owned by the migration role).</summary>
+/// <summary>Queue health snapshot (counts only).</summary>
+public sealed record JobBacklog(long Ready, long Deferred, long Running, long Dead24h, long OldestReadySeconds);
+
 public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs, RetentionPolicy retention, ILogger<JobScheduler> log)
 {
+    /// <summary>Event id of the backlog log line; the CloudWatch metric filters in infra/aws/monitoring.tf match on it.</summary>
+    public static readonly EventId BacklogEvent = new(4100, "JobBacklog");
+
+    public async Task<JobBacklog> BacklogAsync(CancellationToken ct)
+    {
+        await using var conn = await worker.DataSource.OpenConnectionAsync(ct);
+        return await conn.QuerySingleAsync<JobBacklog>(new CommandDefinition(
+            "SELECT ready, deferred, running, dead_24h AS dead24h, oldest_ready_seconds AS oldestreadyseconds FROM app.job_backlog()", cancellationToken: ct));
+    }
+
     private DateTimeOffset _lastRecurring = DateTimeOffset.MinValue;
     private DateTimeOffset _lastRetention = DateTimeOffset.MinValue;
 
@@ -266,6 +279,9 @@ public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs,
             _lastRetention = now;
             if (jobs + erased > 0) log.LogInformation("Retention purged jobs={Jobs}; erased export blobs={Blobs}", jobs, erased);
         }
+        var b = await BacklogAsync(ct);
+        log.LogInformation(BacklogEvent, "Job backlog ready={Ready} deferred={Deferred} running={Running} dead24h={Dead24h} oldestReadySeconds={OldestReadySeconds}",
+            b.Ready, b.Deferred, b.Running, b.Dead24h, b.OldestReadySeconds);
         if (sync + recurringJobs + expired > 0) log.LogInformation("Scheduler enqueued sync={Sync} recurring={Recurring}; expired exports={Expired}", sync, recurringJobs, expired);
     }
 }

@@ -216,3 +216,24 @@ run "explicit_production_opt_in_is_wired" {
     error_message = "Without DEMO the simulator database credential must not be injected."
   }
 }
+
+run "worker_liveness_and_job_backlog_are_monitored" {
+  command = plan
+
+  assert {
+    condition     = local.service_defs["worker"].health_check == ["CMD", "dotnet", "InvoiceOS.Worker.dll", "--healthcheck"]
+    error_message = "The worker must have a heartbeat health check."
+  }
+  assert {
+    condition     = local.platform_env["Logging__Console__FormatterName"] == "json"
+    error_message = "API and worker must log one JSON object per line (metric filters depend on it)."
+  }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.job_oldest_ready.pattern == "{ $.EventId = 4100 }" && aws_cloudwatch_log_metric_filter.job_oldest_ready.metric_transformation[0].value == "$.State.OldestReadySeconds"
+    error_message = "Backlog metric filter must read the JobBacklog line."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.job_backlog_age.treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.job_backlog_age.threshold == 900
+    error_message = "A silent worker must alarm; default backlog threshold is 900 s."
+  }
+}
