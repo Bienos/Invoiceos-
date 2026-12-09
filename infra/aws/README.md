@@ -212,7 +212,7 @@ terraform version                                  # Terraform v1.17.3 on linux_
 terraform fmt -check -recursive                    # exit 0
 terraform init -backend=false -input=false -lockfile=readonly   # Installed hashicorp/aws v6.75.0 (signed by HashiCorp)
 terraform validate                                 # Success! The configuration is valid.
-terraform test                                     # Success! 6 passed, 0 failed.   (mocked AWS provider)
+terraform test                                     # Success! 7 passed, 0 failed.   (mocked AWS provider)
 trivy config infra/aws                             # Trivy 0.77.0 (release tarball, checksum verified): 0 misconfigurations; 104 checks passed
 ```
 
