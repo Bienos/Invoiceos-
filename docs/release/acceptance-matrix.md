@@ -115,7 +115,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Envelope encryption, KMS reference | Verified (code) | `StorageTests`, `AwsKmsMasterKeyProviderTests` (fake KMS client; real KMS not called) |
 | Key rotation/revocation | Gap (partial) | Data Protection and gateway keys rotate; master-key re-wrap and tenant-key rotation missing (OPS-3, OPS-4) |
 | Object storage deletion (retention/erasure) | Gap (partial) | `IBlobStore.DeleteAsync` implemented and tested (`StorageTests`); retention/erasure job missing (G-2, OPS-6); EFS-backed store in IaC, no S3 adapter |
-| Audit tamper detection | Verified, with gap | hash chain verified; actor fields forgeable by roles with INSERT (G-4) |
+| Audit tamper detection | Verified, with gap | hash chain verified; actor fields bound to the verified context and role (`AuditActorBindingTests`, migration 0022); no external anchor of the chain head yet (G-4 residual) |
 | IaC with no apply | Verified offline | `infra/aws`, `terraform test` (mocked provider) |
 | CI with tests, scans, SBOM | Implemented | `.github/workflows/ci.yml` (not yet run on GitHub) |
 | Threat model, DPA, retention, incident, runbooks, restore drill, dashboards/alerts, cost model | Delivered as drafts | `docs/security`, `docs/privacy`, `docs/operations`, `docs/perf` |

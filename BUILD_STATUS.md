@@ -48,7 +48,7 @@ returned 500; Keycloak now has a readiness healthcheck and the API waits for it.
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 72, Errors: 0, Failed: 0, Skipped: 0, 47 s (Testcontainers PostgreSQL 17, 2026-12-09, session-revocation commit)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 75, Errors: 0, Failed: 0, Skipped: 0, 45 s (Testcontainers PostgreSQL 17, 2026-12-09, audit-actor-binding commit)
 # AWS credentials present in the sandbox environment are never used: tests and terraform run with AWS_* variables unset.
 # gateway flow class repeated 3x: 7/7 each run
 ```
@@ -136,8 +136,11 @@ not yet measured on RDS/Fargate.
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
   only through SECURITY DEFINER functions); each `/api` request checks it, so a copied cookie stops working after logout, after
   `POST /api/auth/logout-all` ("Wyloguj wszędzie" in the UI) and when the account is disabled (`SessionRevocationTests`, 5 tests).
-- Open security/operations items from the threat model and runbooks: no S3 blob store and no blob deletion (G-2), audit actor fields
-  forgeable by roles with INSERT (G-4), `ObjectCipher` needs crypto review (F-6), no master-key
+- Audit actor binding (G-4, migration 0022): runtime roles can write audit entries only with the actor from the transaction's
+  verified context; the API role only `user`/`webhook`, the worker only `worker`; a named actor must be a member of the tenant
+  (`AuditActorBindingTests`, 3 tests).
+- Open security/operations items from the threat model and runbooks: no retention job using blob deletion and no S3 adapter (G-2), no external
+  anchor for the audit hash-chain head (G-4 residual), `ObjectCipher` needs crypto review (F-6), no master-key
   re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure or job-table cleanup jobs (OPS-6), no operator API for outage
   declarations (OPS-5), no job-backlog metric or worker health endpoint, IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
