@@ -728,7 +728,7 @@ public sealed class PostingService(ObjectStorage storage, SubscriptionService su
                                      THEN 'PARTIALLY_CONFIRMED' ELSE 'CONFIRMATION_IMPORTED' END
                 WHERE e.company_id = @companyId AND e.id = ANY(@ids)
                 """, new { companyId, importId, ids = exports.ToArray() });
-        await DocumentImportProcessor.FinishAsync(s, companyId, importId, null, read, accepted, rejections.Take(1000).ToList());
+        await DocumentImportProcessor.FinishAsync(s, companyId, importId, null, read, accepted, rejections.Take(1000).ToList(), rejections.Count);
         await s.AuditAsync("posting.confirmation_imported", "import", importId.ToString(), companyId, new { accepted, rejected = rejections.Count });
     }
 }

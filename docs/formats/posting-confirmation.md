@@ -254,8 +254,8 @@ Repeated rows for a proposal are rejected with `DUPLICATE_PROPOSAL`, as describe
 |---|---|
 | `rows_read` | Non-blank data records read, not counting the header. Rejected rows are included. |
 | `rows_accepted` | Rows applied |
-| `rows_rejected` | The total number of rejected rows, including any beyond the 1000 that are stored. <!-- depends on import-integrity fix --> |
-| `rejections` | `{ "row": n, "code": "...", "column": "..." or null }`. At most 1000 entries are stored. <!-- depends on import-integrity fix --> Phase 1 rejections come first, in file order, then phase 2 rejections (`PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`), in file order. |
+| `rows_rejected` | The total number of rejected rows, including any beyond the 1000 that are stored. |
+| `rejections` | `{ "row": n, "code": "...", "column": "..." or null }`. At most 1000 entries are stored. Phase 1 rejections come first, in file order, then phase 2 rejections (`PROPOSAL_NOT_EXPORTED_OR_HASH_MISMATCH`), in file order. |
 | `status` | `COMPLETED` if there are no rejections, `COMPLETED_WITH_REJECTIONS` if there are any, `FAILED` for a file-level defect (section 3.4) |
 
 **Row numbers.** `row` counts CSV records with the header as row 1. Skipped blank records after the header are
@@ -292,7 +292,7 @@ because the second proposal is still `EXPORTED`.
 | Fields per record | 200 (`CSV_TOO_MANY_COLUMNS`) | `CsvLimits`, `CsvStreamReader` |
 | Records | 2,000,000 including the header and blank records (`CSV_TOO_MANY_ROWS`) | `CsvLimits` |
 | `erp_reference` | 200 characters (`ERP_REFERENCE_TOO_LONG`) | `ProcessConfirmationAsync`; the column check is in `0009_workflow_additions.sql` |
-| Stored rejection entries | 1000; `rows_rejected` still counts all of them <!-- depends on import-integrity fix --> | `ProcessConfirmationAsync`, `DocumentImportProcessor.FinishAsync` |
+| Stored rejection entries | 1000; `rows_rejected` still counts all of them | `ProcessConfirmationAsync`, `DocumentImportProcessor.FinishAsync` |
 | Export amount scale | 2 decimal places (`400 EXPORT_AMOUNT_SCALE`) | `ExportAsync` |
 | Export size | No explicit cap. All eligible proposals go into one file, built in memory. | `ExportAsync` |
 

@@ -863,7 +863,7 @@ public sealed class OrderImportProcessor(ObjectStorage storage, InvoiceService i
                 rejections.Add(new { row = o.FirstRow, code = ex.Code, column = (string?)null });
             }
         }
-        await DocumentImportProcessor.FinishAsync(s, companyId, importId, null, read, accepted, rejections.Take(1000).ToList());
+        await DocumentImportProcessor.FinishAsync(s, companyId, importId, null, read, accepted, rejections.Take(1000).ToList(), rejections.Count);
         await s.AuditAsync("orders.imported", "import", importId.ToString(), companyId, new { orders = orders.Count, accepted });
     }
 }

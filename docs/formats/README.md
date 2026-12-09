@@ -60,8 +60,9 @@ The kinds `ERP_NEUTRAL`, `BANK_CSV`, `BANK_CAMT053`, `ORDERS_CSV` and `POSTING_C
 
    At most 1000 rejection entries are stored. For `ERP_NEUTRAL`, `BANK_CSV` and `BANK_CAMT053`, `rowsRejected` counts
    **every** rejected row or entry, so `rowsRead = rowsAccepted + rowsRejected` even when more than 1000 were rejected.
-   For `ORDERS_CSV` and `POSTING_CONFIRMATION`, `rowsRejected` is still the number of stored rejection entries (at most
-   1000).
+   For `ORDERS_CSV` and `POSTING_CONFIRMATION`, `rowsRejected` also counts every rejection, including those beyond the
+   1000 stored. For `ORDERS_CSV` it counts row- and order-level rejections while `rowsAccepted` counts created drafts
+   (orders), so the identity above does not hold there.
 4. **Failures.**
    - **Domain errors** (`CSV_*`, `MANIFEST_*`, `XML_REJECTED`, ...) fail the import with that code, once, without a
      retry. Malformed manifests, invalid encodings and malformed CAMT dates are domain errors or entry issues, never

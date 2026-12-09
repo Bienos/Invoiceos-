@@ -186,8 +186,8 @@ is the order's first accepted row and the column is `null`. These codes can occu
 |---|---|
 | `rows_read` | Non-blank data records read, not counting the header. Rejected rows are included. |
 | `rows_accepted` | **Number of draft invoices created.** These are orders, not rows. |
-| `rows_rejected` | The total number of rejections (row and order level), including any beyond the 1000 that are stored. <!-- depends on import-integrity fix --> |
-| `rejections` | `{ "row": n, "code": "...", "column": "..." or null }`. At most 1000 entries are stored. <!-- depends on import-integrity fix --> Row rejections come first, in file order. Then come the `ORDER_HAS_REJECTED_LINES` entries, then the other order-level rejections (`CUSTOMER_NOT_FOUND` and draft-creation errors). |
+| `rows_rejected` | The total number of rejections (row and order level), including any beyond the 1000 that are stored. |
+| `rejections` | `{ "row": n, "code": "...", "column": "..." or null }`. At most 1000 entries are stored. Row rejections come first, in file order. Then come the `ORDER_HAS_REJECTED_LINES` entries, then the other order-level rejections (`CUSTOMER_NOT_FOUND` and draft-creation errors). |
 | `status` | `COMPLETED` if there are no rejections, `COMPLETED_WITH_REJECTIONS` if there are any, `FAILED` for a file-level failure (below) |
 | snapshot | none: order imports do not create a source snapshot |
 
@@ -258,7 +258,7 @@ Row 3 has no unit and is rejected with `UNIT_INVALID`. Order `ZAM-DEMO-0003` is 
 | `description` | 512 characters | `OrderImportProcessor` |
 | `unit` | 1–20 characters (`UNIT_INVALID`) | `OrderImportProcessor` |
 | Number text | 40 characters | `DecimalText.TryParseStrict` |
-| Stored rejection entries | 1000; `rows_rejected` still counts all of them <!-- depends on import-integrity fix --> | `OrderImportProcessor`, `DocumentImportProcessor.FinishAsync` |
+| Stored rejection entries | 1000; `rows_rejected` still counts all of them | `OrderImportProcessor`, `DocumentImportProcessor.FinishAsync` |
 
 ---
 
