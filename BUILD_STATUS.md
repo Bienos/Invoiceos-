@@ -39,7 +39,7 @@ Web and end-to-end (2026-12-09, commit after fbd8b63):
 ```
 cd web && npm run typecheck && npm run lint && npx vitest run   # typecheck + lint clean; Vitest 4 files, 32 tests passed
 docker compose -f infra/local/compose.yaml up -d                 # all 20 migrations applied by the migrator service
-cd web && npx playwright test                                    # 7 passed (49 s): auth+TOTP, onboarding, DEMO sync, ERP import, Guard, audit, CSP; axe violations 0
+cd web && npx playwright test                                    # 7 passed (42 s, re-run after F-10 session change, 2026-12-09): auth+TOTP, onboarding, DEMO sync, ERP import, Guard, audit, CSP; axe violations 0
 ```
 Behind the sandbox's TLS-intercepting proxy, `compose build` cannot restore NuGet packages; images were built with
 `docker build --network host --secret id=build_ca,src=<proxy CA bundle> --build-arg HTTPS_PROXY=… -f deploy/Dockerfile --target <t> -t invoiceos/<t>:local .`
