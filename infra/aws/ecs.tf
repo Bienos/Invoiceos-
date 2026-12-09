@@ -52,12 +52,22 @@ data "aws_iam_policy_document" "objects_runtime" {
       values   = [aws_efs_access_point.objects.arn]
     }
   }
-  # Granted for the KMS master key provider (envelope keys wrapped by KMS). The current build only has the local provider;
-  # see README "Blockers". Encryption context binding is enforced by the provider implementation, not here.
+  # AwsKmsMasterKeyProvider (Platform__KmsKeyId): tenant data keys are wrapped/unwrapped by this CMK. Every call must carry the
+  # provider's encryption context key, so the role cannot use the key for anything else.
   statement {
     sid       = "AppMasterKeyEnvelopeOperations"
-    actions   = ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey"]
+    actions   = ["kms:Encrypt", "kms:Decrypt"]
     resources = [aws_kms_key.this["app"].arn]
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "kms:EncryptionContextKeys"
+      values   = ["invoiceos:context"]
+    }
+    condition {
+      test     = "Null"
+      variable = "kms:EncryptionContextKeys"
+      values   = ["false"]
+    }
   }
 }
 
@@ -69,21 +79,20 @@ locals {
 
   # Shared by api and worker (compose anchor x-platform).
   platform_env = {
-    Platform__StorageRoot       = local.storage_root
-    Platform__LocalMasterKeyRef = var.master_key_ref
-    Gateways__ReadBaseUrl       = local.gateway_read_url
-    Gateways__WriteBaseUrl      = local.gateway_write_url
+    Platform__StorageRoot  = local.storage_root
+    Platform__KmsKeyId     = aws_kms_key.this["app"].arn
+    Gateways__ReadBaseUrl  = local.gateway_read_url
+    Gateways__WriteBaseUrl = local.gateway_write_url
   }
   platform_secrets = merge(
     {
-      Platform__LocalMasterKey = local.s["platform/master-key"]
-      Gateways__ReadSecret     = local.s["gateway/read-hmac"]
-      Gateways__WriteSecret    = local.s["gateway/write-hmac"]
+      Gateways__ReadSecret  = local.s["gateway/read-hmac"]
+      Gateways__WriteSecret = local.s["gateway/write-hmac"]
     },
     var.enable_demo_payments ? { Platform__DemoPaymentSecret = local.s["platform/demo-payment-secret"] } : {},
   )
   platform_secret_arns = concat(
-    [local.s["platform/master-key"], local.s["gateway/read-hmac"], local.s["gateway/write-hmac"]],
+    [local.s["gateway/read-hmac"], local.s["gateway/write-hmac"]],
     var.enable_demo_payments ? [local.s["platform/demo-payment-secret"]] : [],
   )
 

@@ -190,12 +190,6 @@ variable "oidc_client_id" {
   }
 }
 
-variable "master_key_ref" {
-  description = "Key reference recorded with envelope-encrypted objects (Platform__LocalMasterKeyRef). Change only together with a key rotation."
-  type        = string
-  default     = "aws-sm:v1"
-}
-
 variable "gateway_read_credential_key_ref" {
   description = "Active credential sealing key reference of the read gateway (Gateway__ActiveCredentialKeyRef)."
   type        = string

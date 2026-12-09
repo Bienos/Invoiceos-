@@ -7,7 +7,6 @@
 #                          roles: owner (migrator), app (api), worker, gw-read, gw-write, sim (gateways, DEMO simulator only).
 #                          "password" feeds Bootstrap__Passwords__* of bootstrap-roles; "connection_string" feeds the runtime process.
 #   auth/oidc-client-secret       Auth__ClientSecret (api)
-#   platform/master-key           Platform__LocalMasterKey, base64 256-bit (api, worker) — see README blocker on KMS provider
 #   platform/demo-payment-secret  Platform__DemoPaymentSecret (api, worker) — only when enable_demo_payments (never Production)
 #   gateway/read-hmac             Gateways__ReadSecret (api, worker) == Gateway__HmacSecret (gateway-read), >= 32 chars
 #   gateway/write-hmac            Gateways__WriteSecret (api, worker) == Gateway__HmacSecret (gateway-write), >= 32 chars
@@ -28,7 +27,6 @@ locals {
     { for k, role in local.db_roles : "db/${k}" => "PostgreSQL role ${role}: JSON {password, connection_string}" },
     {
       "auth/oidc-client-secret"      = "OIDC confidential client secret of the BFF (Auth__ClientSecret)"
-      "platform/master-key"          = "Envelope-encryption master key, base64 256-bit (Platform__LocalMasterKey)"
       "gateway/read-hmac"            = "HMAC secret shared by api/worker and the KSeF read gateway (>= 32 chars)"
       "gateway/write-hmac"           = "HMAC secret shared by api/worker and the KSeF write gateway (>= 32 chars)"
       "gateway/read-credential-key"  = "KSeF credential sealing key of the read gateway, base64 256-bit"

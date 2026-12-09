@@ -18,11 +18,13 @@ namespace InvoiceOS.Infrastructure;
 /// <summary>Process-level settings shared by API and Worker. Secrets come from the environment / secret manager, never from the repository.</summary>
 public sealed class PlatformOptions
 {
-    /// <summary>Local blob root (encrypted objects). In AWS the S3 adapter replaces it.</summary>
+    /// <summary>Local blob root (encrypted objects). In the AWS reference deployment this is an encrypted EFS mount (no S3 adapter yet).</summary>
     public string StorageRoot { get; set; } = Path.Combine(Path.GetTempPath(), "invoiceos-blobs");
     /// <summary>Base64 256-bit master key for the local key provider. Development/test only; production requires a KMS-backed provider.</summary>
     public string? LocalMasterKey { get; set; }
     public string LocalMasterKeyRef { get; set; } = "local:v1";
+    /// <summary>AWS KMS key id/ARN for the production master key provider. Credentials come from the SDK default chain (task role).</summary>
+    public string? KmsKeyId { get; set; }
     /// <summary>Signing secret of the DEMO payment provider (synthetic webhooks). Unset → payments unavailable.</summary>
     public string? DemoPaymentSecret { get; set; }
     /// <summary>Minutes after a send attempt before a conclusive KSeF miss proves absence (see SubmissionPolicy).</summary>
@@ -51,9 +53,12 @@ public static class DependencyInjection
         services.AddSingleton(_ => new Db(cs, role));
         services.AddSingleton<IMasterKeyProvider>(_ =>
         {
-            if (string.IsNullOrWhiteSpace(platform.LocalMasterKey))
-                throw new InvalidOperationException("Platform:LocalMasterKey is not configured and no KMS provider is available in this build.");
-            return LocalMasterKeyProvider.FromBase64(platform.LocalMasterKey, platform.LocalMasterKeyRef);
+            var hasKms = !string.IsNullOrWhiteSpace(platform.KmsKeyId);
+            var hasLocal = !string.IsNullOrWhiteSpace(platform.LocalMasterKey);
+            if (hasKms && hasLocal) throw new InvalidOperationException("Configure either Platform:KmsKeyId or Platform:LocalMasterKey, not both.");
+            if (hasKms) return new AwsKmsMasterKeyProvider(new Amazon.KeyManagementService.AmazonKeyManagementServiceClient(), platform.KmsKeyId!);
+            if (!hasLocal) throw new InvalidOperationException("No master key provider configured (Platform:KmsKeyId or, outside Production, Platform:LocalMasterKey).");
+            return LocalMasterKeyProvider.FromBase64(platform.LocalMasterKey!, platform.LocalMasterKeyRef);
         });
         services.AddSingleton<TenantKeyRing>();
         services.AddSingleton<IBlobStore>(_ => new FileSystemBlobStore(platform.StorageRoot));

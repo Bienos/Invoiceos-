@@ -150,6 +150,12 @@ finally
     Log($"results written to {opt.Out}/benchmark-{stamp}.*");
     if (api.Exited || worker.Exited) Log("WARNING: a process exited during the run; see logs in " + work);
 }
+// A run with failed requests measures error paths, not the product: report it loudly and fail so it is never published as a result.
+if (report.Latency is { Errors: > 0 } l)
+{
+    Log($"INVALID RUN: {l.Errors} failed requests during the latency phase (see status counts); do not use these numbers.");
+    return 2;
+}
 return 0;
 
 static string Secret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -776,7 +782,8 @@ static class Markdown
         if (r.Latency is { } l)
         {
             sb.AppendLine().AppendLine(inv, $"## List latency — {l.Sessions} concurrent sessions, {l.DurationSeconds} s measured after {l.WarmupSeconds} s warm-up").AppendLine();
-            sb.AppendLine(inv, $"{l.Requests:N0} requests, {l.ThroughputPerSecond:0.0} req/s, {l.Errors} errors (HTTP status counts: {string.Join(", ", l.StatusCounts.Select(kv => kv.Key + " × " + kv.Value))}). API peak RSS {l.Phase.ApiPeakRssMb} MB, API CPU {l.Phase.ApiCpuSeconds:0.0} s over {l.Phase.WallSeconds:0} s.").AppendLine();
+            if (l.Errors > 0) sb.AppendLine("> **INVALID RUN — requests failed during measurement; these latencies are not product results.**").AppendLine();
+        sb.AppendLine(inv, $"{l.Requests:N0} requests, {l.ThroughputPerSecond:0.0} req/s, {l.Errors} errors (HTTP status counts: {string.Join(", ", l.StatusCounts.Select(kv => kv.Key + " × " + kv.Value))}). API peak RSS {l.Phase.ApiPeakRssMb} MB, API CPU {l.Phase.ApiCpuSeconds:0.0} s over {l.Phase.WallSeconds:0} s.").AppendLine();
             sb.AppendLine("| Request | Count | p50 ms | p95 ms | p99 ms | max ms | mean ms |").AppendLine("|---|---:|---:|---:|---:|---:|---:|");
             foreach (var (k, s) in l.ByRequest) sb.AppendLine(inv, $"| {k} | {s.Count:N0} | {s.P50} | {s.P95} | {s.P99} | {s.Max} | {s.Mean} |");
             sb.AppendLine(inv, $"| **all** | {l.Overall.Count:N0} | {l.Overall.P50} | {l.Overall.P95} | {l.Overall.P99} | {l.Overall.Max} | {l.Overall.Mean} |");

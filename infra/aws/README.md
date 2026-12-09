@@ -52,8 +52,8 @@ One environment root module (this directory) plus two small local modules:
 | Process | Inbound | Outbound | Runtime IAM (task role) | Secrets (execution role, injected at start) |
 |---------|---------|----------|-------------------------|---------------------------------------------|
 | ALB | 443, 80 from `alb_ingress_cidrs` | api:8080 | — | — |
-| api | ALB only | RDS, gateway-read, gateway-write, EFS, VPC endpoints, **internet 443 via NAT (OIDC provider)** | EFS mount via access point; `app` CMK encrypt/decrypt/data key | `db/app`, `auth/oidc-client-secret`, `platform/master-key`, `gateway/read-hmac`, `gateway/write-hmac` (+ `platform/demo-payment-secret` only with `enable_demo_payments`) |
-| worker | none | RDS, gateway-read, gateway-write, EFS, VPC endpoints — **no internet** | same as api | `db/worker`, `platform/master-key`, both gateway HMAC secrets (+ demo payment secret if enabled) |
+| api | ALB only | RDS, gateway-read, gateway-write, EFS, VPC endpoints, **internet 443 via NAT (OIDC provider)** | EFS mount via access point; `app` CMK encrypt/decrypt/data key | `db/app`, `auth/oidc-client-secret`, `gateway/read-hmac`, `gateway/write-hmac` (+ `platform/demo-payment-secret` only with `enable_demo_payments`) |
+| worker | none | RDS, gateway-read, gateway-write, EFS, VPC endpoints — **no internet** | same as api | `db/worker`, both gateway HMAC secrets (+ demo payment secret if enabled) |
 | gateway-read | api, worker | RDS, VPC endpoints, **internet 443 via NAT (KSeF)** | none | `db/gw-read`, `gateway/read-hmac`, `gateway/read-credential-key`, `db/sim` (only if DEMO allowed) |
 | gateway-write | api, worker | RDS, VPC endpoints, **internet 443 via NAT (KSeF)** | none | `db/gw-write`, `gateway/write-hmac`, `gateway/write-credential-key`, `db/sim` (only if DEMO allowed) |
 | migrator-migrate | none | RDS, VPC endpoints | none | `db/owner` |
@@ -118,7 +118,6 @@ coding environment, CI or a chat/AI tool):
 |--------|---------|---------|
 | `db/owner`, `db/app`, `db/worker`, `db/gw-read`, `db/gw-write`, `db/sim` | `Database__Owner/App/Worker`, `Gateway__Database`, `Gateway__SimulatorDatabase`, `Bootstrap__Passwords__*` | migrator, api, worker, gateways |
 | `auth/oidc-client-secret` | `Auth__ClientSecret` | api |
-| `platform/master-key` | `Platform__LocalMasterKey` | api, worker |
 | `platform/demo-payment-secret` (only if enabled) | `Platform__DemoPaymentSecret` | api, worker |
 | `gateway/read-hmac` | `Gateways__ReadSecret` = `Gateway__HmacSecret` | api, worker, gateway-read |
 | `gateway/write-hmac` | `Gateways__WriteSecret` = `Gateway__HmacSecret` | api, worker, gateway-write |
@@ -181,11 +180,10 @@ Monitoring gaps (not faked):
 
 ## Blockers and limitations (application side)
 
-1. **KMS master key provider missing.** The API refuses to start with `ASPNETCORE_ENVIRONMENT=Production` unless the master key provider is
-   production grade (`src/Api/Program.cs`); the only provider in this build is `LocalMasterKeyProvider` (`IsProductionGrade = false`).
-   The `app` CMK and the task-role permissions for it are provisioned, but a deployment with the default `aspnetcore_environment = "Production"`
-   will not start until a KMS-backed `IMasterKeyProvider` exists. `Staging` with the Secrets-Manager-held master key works for synthetic-data
-   pre-production only.
+1. **Master key = KMS.** api and worker get `Platform__KmsKeyId` (the `app` CMK); `AwsKmsMasterKeyProvider` wraps tenant data keys with
+   KMS Encrypt/Decrypt bound to the encryption context key `invoiceos:context`, which the task-role policy requires. The provider is tested
+   against an in-memory KMS stand-in only; it has **not** been exercised against AWS KMS. There is no re-wrap tool yet: data wrapped by a
+   local key (e.g. a staging database restored into production) cannot be unwrapped by the KMS provider.
 2. **No S3 object-store adapter.** `IBlobStore` has only `FileSystemBlobStore`. No S3 bucket is created for objects (it would be unused);
    EFS provides the filesystem the code supports. Replace with a private SSE-KMS, versioned, TLS-only bucket when an S3 adapter exists.
 3. Gateway credential-key rotation needs more than one injected key (see Secrets).

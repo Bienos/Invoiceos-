@@ -32,6 +32,20 @@
           "Microsoft.Extensions.Options": "10.0.15"
         }
       },
+      "AWSSDK.Core": {
+        "type": "Transitive",
+        "resolved": "4.1.2",
+        "contentHash": "AGRWhHs2x2m8f7DdghQ28whJ8zPFljwpFFJgNkKzuN3g2aXy3CuFZay/ewGuTSYkEL1lk+U5XgOIvMqaOW++Ag==",
+        "dependencies": {
+          "AWSSDK.Extensions.Numerics": "[4.1.0, 5.0.0)",
+          "System.IO.Hashing": "11.0.0"
+        }
+      },
+      "AWSSDK.Extensions.Numerics": {
+        "type": "Transitive",
+        "resolved": "4.1.0",
+        "contentHash": "hhoiXT1aUyVgIiQbQoqG3L1EEneqXDh2GKyH5izUlO6Rzi9GAAi8S6mlLiVwow23+EGg77zHjdmUi+ia3RSUTg=="
+      },
       "Microsoft.Extensions.Configuration": {
         "type": "Transitive",
         "resolved": "10.0.15",
@@ -234,6 +248,11 @@
         "resolved": "10.0.15",
         "contentHash": "d1ynyO/BvCyi8SI1m6/xASazxrZm20V/mTDJay4qmL947RsA5MEiMk1JWvafw6JX005VVBAHvjWQP1dRRBvYKw=="
       },
+      "System.IO.Hashing": {
+        "type": "Transitive",
+        "resolved": "11.0.0",
+        "contentHash": "U+Bv2qCYt6eONi+arSP0QIp4uTO6os6uceBsqiAwruZ+Wo2HrRhO/0tj38M9URJtS+4DhAtT3ka2TGNFYsnhyQ=="
+      },
       "invoiceos.application": {
         "type": "Project",
         "dependencies": {
@@ -248,6 +267,7 @@
       "invoiceos.infrastructure": {
         "type": "Project",
         "dependencies": {
+          "AWSSDK.KeyManagementService": "[4.1.1.3, )",
           "Dapper": "[2.1.100, )",
           "InvoiceOS.Application": "[1.0.0, )",
           "InvoiceOS.KsefContracts": "[1.0.0, )",
@@ -259,6 +279,15 @@
       },
       "invoiceos.ksefcontracts": {
         "type": "Project"
+      },
+      "AWSSDK.KeyManagementService": {
+        "type": "CentralTransitive",
+        "requested": "[4.1.1.3, )",
+        "resolved": "4.1.1.3",
+        "contentHash": "/VX4uTGtf7gIn7XVMOBa+Tx4PlC6kgmw4Hz3oIuzs5zzMQKZ+X9zaNCus3vmH/W0AbJTD4Q0nUdqhDTd4DyuwQ==",
+        "dependencies": {
+          "AWSSDK.Core": "[4.1.2, 5.0.0)"
+        }
       },
       "Dapper": {
         "type": "CentralTransitive",
