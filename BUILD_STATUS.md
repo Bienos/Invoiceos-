@@ -1,6 +1,6 @@
 # Build status — InvoiceOS Drop One
 
-Last updated: 2026-12-08 (UTC). This file is the authoritative progress log across context windows.
+Last updated: 2026-12-09 (UTC). This file is the authoritative progress log across context windows.
 Rule: only results actually observed are recorded here. "Not verified" means not verified.
 
 ## Toolchain (verified in this workspace)
@@ -17,14 +17,14 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP3 | SQL schema, roles, FORCE RLS, outbox/jobs/fencing, audit chain, encrypted storage | done |
 | WP4 | API/BFF (OIDC cookie + CSRF, Dev auth for local/tests only), authz, endpoints for all modules, OpenAPI contract + drift test | done |
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
-| WP6 | React Polish UI | pending |
-| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | pending |
-| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | pending |
+| WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
+| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; E2E suite written (`web/e2e`), full green run pending after the OIDC cookie fix; benchmark harness `tools/Bench` done, full run in progress |
+| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI workflow committed (`.github/workflows/ci.yml`, not yet run on GitHub); IaC, ops/security docs, acceptance matrix in progress |
 
 ## Verified results (exact commands)
 ```
 dotnet build InvoiceOS.sln              # 0 errors (analyzers as errors)
-cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 110, Errors: 0, Failed: 0, Skipped: 0
+cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 148, Errors: 0, Failed: 0, Skipped: 0 (2026-12-09)
 ```
 Covered by these tests:
 - FA(3) builder: generated XML for VAT 23%, multi-rate + zw, correction (KOR, by difference with StanPrzed) validates against the official `schemat_FA(3)_v1-0E.xsd` (offline, no network resolution); deterministic hash; official SDK sample validates.
@@ -37,7 +37,7 @@ Covered by these tests:
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 40, Errors: 0, Failed: 0, Skipped: 0 (external PostgreSQL 17 mode, 2026-12-08)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 57 + 1 (FindingDocumentLinkTests, run separately), Errors: 0, Failed: 0, Skipped: 0 (external PostgreSQL 17, 2026-12-09)
 # gateway flow class repeated 3x: 7/7 each run
 ```
 Covered: migrations recorded + checksummed + idempotent re-run; runtime roles not superuser/BYPASSRLS; every app table has RLS and all tenant
@@ -77,6 +77,30 @@ DEMO simulator only — no MF environment is contacted):
 - Regression: audit-detail guard no longer rejects SHA-256 hex containing ten consecutive digits (previously made ~1 in 20 invoice validations
   fail with 500); bare NIP/IBAN-like values are still refused.
 
+## Recent fixes (2026-12-08/09) — found by testing, not assumed
+- Import correctness (17 defects, ERP neutral + bank CSV/camt.053): exact 200-column limit, strict UTF-8 readers (BOM skipped, UTF-16/NUL rejected),
+  strict manifest (nulls/duplicates rejected, period required), rows outside declared scope rejected, duplicate check only against accepted ids,
+  failed ERP import rolls back to a savepoint (no partial snapshot), `rows_rejected` counts every rejection (details capped at 1000) for all import
+  kinds, stored-amount scale/range guard, per-`Stmt` bank statements, all `TxDtls` remittance/end-to-end ids, content-based fallback references
+  (migration 0013). Chart/orders/export/confirmation formats: strict parsing, CRLF export, orders never partially imported, PARTIALLY_CONFIRMED
+  export state (0014).
+- Data Protection keys persisted in PostgreSQL, wrapped with the platform master key (0015): sessions/antiforgery survive restarts and work across
+  API instances (tested with two hosts).
+- Documents list latency: under RLS the array-containment lookup of open findings could not use its GIN index (non-leakproof operator), so each
+  listed document scanned all company findings (p95 2.0 s at only 2k docs / 4k findings, 20 sessions). Replaced by a trigger-maintained uuid
+  link table `app.finding_document_links` (0016); smoke p95 now 20 ms. 0016 also re-applies 0014's data correction, which had matched no rows
+  because the owner role is subject to FORCE RLS (lesson: data migrations must lift FORCE inside their transaction).
+- OIDC over local HTTP: correlation/nonce cookies were SameSite=None without Secure, so Chromium dropped them and browser login failed
+  ("Correlation failed"); found by the Playwright journey. Now SameSite=Lax only when cookies are not Secure (Development/Testing).
+- Compose images: api 360 MB, worker/migrator 358 MB, gateways 377 MB (foreign native runtimes pruned per TARGETARCH). Keycloak login through the
+  API verified: session `{"authenticated":true,"mode":"Oidc","mfa":true}` (password + TOTP, `amr` checked by the API).
+
+## Known gaps (truthful dispositions, not done)
+- PDF visualization of invoices: not implemented.
+- Monthly document volume allowance per plan: computed for display, not enforced.
+- UPO fetch-later job when the UPO is not available at acceptance: not implemented.
+- Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
+
 ## Unavailable integrations / external blockers
 - KSeF credentials (token or certificate with an NIP context) for MF TEST/PROD: not available. The SDK adapter (`src/KsefGatewayCore/SdkKsefAdapter.cs`)
   is implemented on the official client but has **not been executed against any MF environment**. Gateways allow only `DEMO`/`TEST` by default;
@@ -97,11 +121,7 @@ DEMO simulator only — no MF environment is contacted):
 - HMAC tolerance for gateway requests: ±60 s; replays inside the window are absorbed by the per-attempt send ledger.
 - Gateway export payload retention: 24 h (sealed at rest, purged by the read gateway).
 
-## Known follow-ups
-- Fetch UPO later when it is not yet available at acceptance.
-- Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
-
 ## Next work
-WP6: React/TypeScript/Vite Polish UI for all sections (Today, Exceptions, Companies, Documents, Reconciliation, Accounting, Billing, Automations,
-Integrations, Month-end, Audit, Security, Plans) with types generated from `contracts/openapi.v1.json`. Then WP7 (Compose/Keycloak/E2E/benchmarks)
-and WP8 (IaC, CI, scans, docs, acceptance matrix).
+Full benchmark report (docs/perf), green E2E run on the rebuilt Compose stack, Terraform AWS EU (no apply) with validation and misconfiguration
+scan, threat model / privacy / incident / runbooks with a real restore drill, cost model from measured numbers, acceptance matrix and release
+checklist.
