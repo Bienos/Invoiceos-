@@ -31,7 +31,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Build | TS lint/typecheck/test/build | Verified locally | `web/` scripts; CI job `web` |
 | Build | No fabricated green results | Verified (process) | `BUILD_STATUS.md` records only observed runs; invalid benchmark runs are marked INVALID by the harness (exit code 2) |
 | Local app | Reproducible Compose startup, migrations, synthetic seed | Verified | `infra/local/compose.yaml`; migrator service; seed of DEMO office/companies; Keycloak login with TOTP verified |
-| Local app | End-to-end UI journey | Gap (in progress) | `web/e2e/journey.spec.ts` written; green run against the rebuilt stack pending |
+| Local app | End-to-end UI journey | Verified | `web/e2e/journey.spec.ts`: 7/7 against Compose (auth + TOTP, onboarding, DEMO sync, ERP import, Guard review, month-end, audit verify, CSP) |
 | Local app | Production fails closed with demo adapter/auth | Verified | `ProductionGuardsTests` (no local master key, absence delay ≥ 30 min); `ApiHostingTests`; gateway options tests (`GatewayCoreTests`); production sends refused for demo company (`ApiBillingTests.Production_sends_cannot_be_enabled_for_demo_company`) |
 | Auth | MFA via provider | Verified locally | Keycloak realm with TOTP; API checks `amr` (`AuthSetup.cs`); managed production IdP not chosen (release checklist B5) |
 | Auth | Session/CSRF | Verified | `ApiWorkflowTests.Unauthenticated_requests_are_rejected_and_csrf_is_enforced`; `ApiOperationsTests.Session_and_antiforgery_survive_across_api_instances_with_encrypted_key_ring` |
@@ -83,10 +83,10 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Operations | Health and alerting | Implemented, partially | health endpoints; CloudWatch alarms in `infra/aws/monitoring.tf`; job-backlog metric and worker health endpoint missing |
 | Operations | Measured latency/throughput/cost | Verified locally | `docs/perf/benchmark-report.md`, `docs/perf/cost-model.md` |
 | Operations | Vulnerability scans | Implemented | CI jobs `security`, `images`, `codeql`, npm audit, vulnerable NuGet |
-| UX | Keyboard navigation, accessibility | Implemented, partially verified | axe checks in the E2E suite (pending green run); component tests |
+| UX | Keyboard navigation, accessibility | Verified (automated scope) | axe checks on every journey page: 0 violations; component tests; manual screen-reader/keyboard audit not done |
 | UX | Polish labels | Verified | `labels.test.ts`, `format.test.ts` |
 | UX | Real data-backed screens, status/error/coverage visibility | Verified | UI uses the generated OpenAPI client only; coverage shown per run |
-| UX | Full demo journey | Gap (in progress) | see Local app E2E |
+| UX | Full demo journey | Verified (core journey) | browser journey above; billing/automation/plans via API integration tests only |
 
 ## 2. DROP-ONE.md journeys
 

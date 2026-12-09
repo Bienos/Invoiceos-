@@ -12,7 +12,7 @@ Legend: ✅ evidence in repository · 🟡 partially evidenced · ⛔ external /
 | A1 | Clean restore with lockfiles (`--locked-mode`), .NET build with analyzers as errors | ✅ locally | `BUILD_STATUS.md`; CI job `dotnet` (not yet run on GitHub) |
 | A2 | Unit + integration tests green on the release commit | 🟡 green locally | CI run on the tagged commit required |
 | A3 | Web lint, typecheck, Vitest, production build | ✅ locally | CI job `web` |
-| A4 | Playwright E2E journey green against Compose | 🟡 suite written, green run pending | `web/e2e/journey.spec.ts` |
+| A4 | Playwright E2E journey green against Compose | ✅ locally (7/7) | `web/e2e/journey.spec.ts`; not yet in CI |
 | A5 | Dependency vulnerability scan (NuGet, npm), container image scan, IaC scan (trivy) — no unaccepted High/Critical | 🟡 configured | CI jobs `security`, `images`, `codeql`, `dotnet` (vulnerable NuGet), `web` (npm audit); `.trivyignore` |
 | A6 | SBOM (CycloneDX) produced for every image and attached to the release | 🟡 configured | CI jobs `security` (source SBOM) and `images` (per-image SBOM) |
 | A7 | Images built once, signed/immutable digest, promoted (not rebuilt) between environments | ⛔ | release workflow to be created in the deployment account |

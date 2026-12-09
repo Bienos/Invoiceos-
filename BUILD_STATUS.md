@@ -18,7 +18,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP4 | API/BFF (OIDC cookie + CSRF, Dev auth for local/tests only), authz, endpoints for all modules, OpenAPI contract + drift test | done |
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
 | WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
-| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; E2E suite written (`web/e2e`), full green run pending after the OIDC cookie fix; benchmarks measured (`docs/perf/benchmark-report.md`) |
+| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (7/7, axe 0 violations, no CSP violations); benchmarks measured (`docs/perf/benchmark-report.md`) |
 | WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI workflow committed (not yet run on GitHub); `infra/aws` Terraform validated + `terraform test` 6/6 (mocked provider, never applied); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
 
 ## Verified results (exact commands)
@@ -34,6 +34,17 @@ Covered by these tests:
 - Rules: validation against chart, balance, unknown fields, same-priority conflict, missing/inconsistent totals abstain, simulation diff + gold precision + deterministic report hash, automation policy defaults to review.
 - Gateway core: AES-256-GCM sealing bound to context (wrong binding / bit flip / unknown key refused, rotation keeps old ciphertext readable); gateway options bind exactly the configured environments and fail closed on missing/invalid settings; adapter routing (simulator only for demo companies, MF environments only for real companies, environments not enabled in the deployment refused); conservative KSeF session status mapping (440 duplicate and 500 → UNKNOWN, resolved by hash); export package reader pairs XML to metadata by content hash, reports orphan/duplicate/missing/oversized/ambiguous entries, ignores links and directory components, enforces entry and decompression limits.
 - Common: Polish calendar (Easter, Wigilia from 2025), MF offline24 example (2025-07-08 + failure 07-09..07-12 → 2025-07-22), emergency reset/total failure, NIP checksum + synthetic NIP prefix 99, Money currency safety, strict decimals, numbering series, recurring occurrence keys, submission state machine (no blind resend), HWM cursor continuation, backoff, AI output guard (strict JSON, chart-bound, injection, abstain), redaction, AI vs rule baseline, entitlements (read/export never blocked).
+
+Web and end-to-end (2026-12-09, commit after fbd8b63):
+```
+cd web && npm run typecheck && npm run lint && npx vitest run   # typecheck + lint clean; Vitest 4 files, 32 tests passed
+docker compose -f infra/local/compose.yaml up -d                 # all 20 migrations applied by the migrator service
+cd web && npx playwright test                                    # 7 passed (49 s): auth+TOTP, onboarding, DEMO sync, ERP import, Guard, audit, CSP; axe violations 0
+```
+Behind the sandbox's TLS-intercepting proxy, `compose build` cannot restore NuGet packages; images were built with
+`docker build --network host --secret id=build_ca,src=<proxy CA bundle> --build-arg HTTPS_PROXY=… -f deploy/Dockerfile --target <t> -t invoiceos/<t>:local .`
+(documented in `deploy/Dockerfile`). Found and fixed: the API could start before Keycloak had imported the realm, so the first login
+returned 500; Keycloak now has a readiness healthcheck and the API waits for it.
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
@@ -127,7 +138,8 @@ not yet measured on RDS/Fargate.
   re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure or job-table cleanup jobs (OPS-6), no operator API for outage
   declarations (OPS-5), no job-backlog metric or worker health endpoint, IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
-- Playwright E2E journey not yet green against the rebuilt Compose stack.
+- E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
+  audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.
 
 ## Unavailable integrations / external blockers
 - KSeF credentials (token or certificate with an NIP context) for MF TEST/PROD: not available. The SDK adapter (`src/KsefGatewayCore/SdkKsefAdapter.cs`)
@@ -150,5 +162,5 @@ not yet measured on RDS/Fargate.
 - Gateway export payload retention: 24 h (sealed at rest, purged by the read gateway).
 
 ## Next work
-Green E2E run on the rebuilt Compose stack; open items in the Known gaps list (G-2 S3 blob store + deletion first, then session revocation,
+Open items in the Known gaps list (G-2 S3 blob store + deletion first, then session revocation,
 retention jobs, operator APIs, metrics); first CI run on GitHub; everything in `docs/release/release-checklist.md` that needs external parties.
