@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using InvoiceOS.Domain.Billing;
 using InvoiceOS.Domain.Common;
+using InvoiceOS.Domain.Security;
 using InvoiceOS.Infrastructure.Database;
 using Npgsql;
 
@@ -91,7 +92,7 @@ Log("api and worker running");
 try
 {
     var owner = await Session.LoginAsync(apiUrl, "bench-owner@example.test");
-    var office = (await owner.PostJsonAsync("/api/offices", new { name = "Biuro DEMO benchmark", nip = (string?)null, demo = true, planCode = "BIURO" })).GetProperty("id").GetGuid();
+    var office = (await owner.PostJsonAsync("/api/offices", new { name = "Biuro DEMO benchmark", nip = (string?)null, demo = true, planCode = "PRO" })).GetProperty("id").GetGuid();
     var companySeed = 9000;
     async Task<(Guid Id, string Nip)> NewCompanyAsync(string name)
     {
@@ -133,7 +134,7 @@ try
     }
 
     // ------------------------------------------------------------ 4. list latency, N concurrent sessions
-    report.Latency = await LatencyAsync(apiUrl, office, docCo, opt);
+    report.Latency = await LatencyAsync(apiUrl, owner, office, docCo, opt);
     report.DatabaseSize = await DbSizeAsync(With("invoiceos_owner", pw.Owner));
 }
 finally
@@ -215,17 +216,28 @@ async Task<ReconResult> ReconAsync(Session s, Guid office, Guid co)
     return result;
 }
 
-async Task<LatencyResult> LatencyAsync(string url, Guid office, Guid co, Options o)
+async Task<LatencyResult> LatencyAsync(string url, Session owner, Guid office, Guid co, Options o)
 {
+    // Each session is a distinct office member (Accountant, granted read + findings review on the measured company), added through
+    // the product's own invitation flow, so per-user rate limits and authorization apply exactly as for real users.
     var sessions = new List<Session>();
-    for (var i = 0; i < o.Sessions; i++) sessions.Add(await Session.LoginAsync(url, "bench-owner@example.test"));
-    Log($"{o.Sessions} sessions signed in");
+    const long grant = (long)(Permission.DocumentsRead | Permission.FindingsReview);
+    for (var i = 0; i < o.Sessions; i++)
+    {
+        var email = $"bench-user-{i:00}@example.test";
+        var token = (await owner.PostJsonAsync($"/api/o/{office}/invitations",
+            new { email, role = "Accountant", grants = new[] { new { companyId = co, permissions = grant } } })).GetProperty("token").GetString()!;
+        var member = await Session.LoginAsync(url, email);
+        await member.PostJsonAsync("/api/invitations/accept", new { token });
+        sessions.Add(member);
+    }
+    Log($"{o.Sessions} distinct users signed in");
     var basePath = $"/api/o/{office}/c/{co}";
     // Request mix of the screens people keep open: first pages, filters, search, deep cursor paging, exceptions queue.
     var mix = new (string Name, Func<Session, Random, Task<(HttpStatusCode, string?)>> Run)[]
     {
         ("documents_first_page", (s, _) => s.TimedGetAsync($"{basePath}/documents?size=50")),
-        ("documents_filtered", (s, rnd) => s.TimedGetAsync($"{basePath}/documents?size=50&direction=incoming&from=2026-11-{rnd.Next(1, 15):00}&to=2026-11-{rnd.Next(15, 31):00}")),
+        ("documents_filtered", (s, rnd) => s.TimedGetAsync($"{basePath}/documents?size=50&direction=INCOMING&from=2026-11-{rnd.Next(1, 15):00}&to=2026-11-{rnd.Next(15, 31):00}")),
         ("documents_search", (s, rnd) => s.TimedGetAsync($"{basePath}/documents?size=50&search=" + Uri.EscapeDataString($"FV/XML/{rnd.Next(0, 99_999)}"))),
         ("documents_deep_page", async (s, rnd) =>
         {
@@ -269,12 +281,13 @@ async Task<LatencyResult> LatencyAsync(string url, Guid office, Guid co, Options
     {
         Sessions = o.Sessions, DurationSeconds = o.Duration, WarmupSeconds = o.Warmup, Requests = measured.Count,
         Errors = measured.Count(x => x.Status is < 200 or >= 300),
+        StatusCounts = measured.GroupBy(x => x.Status).OrderBy(g => g.Key).ToDictionary(g => g.Key.ToString(CultureInfo.InvariantCulture), g => g.Count()),
         ThroughputPerSecond = Math.Round(measured.Count / (double)o.Duration, 1),
         Overall = Stats.Of(measured.Select(x => x.Ms)),
         ByRequest = measured.GroupBy(x => x.Name).OrderBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => Stats.Of(g.Select(x => x.Ms))),
         Phase = phase,
     };
-    Log($"latency: {result.Requests} requests, p50 {result.Overall.P50} ms, p95 {result.Overall.P95} ms, p99 {result.Overall.P99} ms, errors {result.Errors}");
+    Log($"latency: {result.Requests} requests, p50 {result.Overall.P50} ms, p95 {result.Overall.P95} ms, p99 {result.Overall.P99} ms, errors {result.Errors} (status: {string.Join(", ", result.StatusCounts.Select(kv => kv.Key + "×" + kv.Value))})");
     foreach (var s in sessions) s.Dispose();
     return result;
 }
@@ -448,7 +461,15 @@ sealed class Session : IDisposable
 
     public async Task<JsonElement> PostJsonAsync(string url, object body, string? idempotencyKey = null)
     {
-        using var res = await SendAsync(HttpMethod.Post, url, JsonContent.Create(body), idempotencyKey);
+        var res = await SendAsync(HttpMethod.Post, url, JsonContent.Create(body), idempotencyKey);
+        while (res.StatusCode == HttpStatusCode.TooManyRequests) // only setup calls reach here; measured requests never retry
+        {
+            var wait = RetryAfter(res);
+            res.Dispose();
+            await Task.Delay(wait);
+            res = await SendAsync(HttpMethod.Post, url, JsonContent.Create(body), idempotencyKey);
+        }
+        using var _ = res;
         var text = await res.Content.ReadAsStringAsync();
         if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"POST {url} → {(int)res.StatusCode}: {text}");
         return JsonDocument.Parse(text).RootElement.Clone();
@@ -522,9 +543,15 @@ sealed class Proc : IDisposable
         return new Proc(name, p);
     }
 
+    private int _disposed;
     public void Dispose()
     {
-        if (!P.HasExited) { P.Kill(entireProcessTree: true); P.WaitForExit(10_000); }
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return; // called from both normal cleanup and ProcessExit
+        try
+        {
+            if (!P.HasExited) { P.Kill(entireProcessTree: true); P.WaitForExit(10_000); }
+        }
+        catch (InvalidOperationException) { /* process already gone */ }
         P.Dispose();
     }
 }
@@ -684,6 +711,7 @@ sealed class LatencyResult
     public int WarmupSeconds { get; set; }
     public int Requests { get; set; }
     public int Errors { get; set; }
+    public Dictionary<string, int> StatusCounts { get; set; } = [];
     public double ThroughputPerSecond { get; set; }
     public Stats Overall { get; set; } = new();
     public Dictionary<string, Stats> ByRequest { get; set; } = [];
@@ -748,7 +776,7 @@ static class Markdown
         if (r.Latency is { } l)
         {
             sb.AppendLine().AppendLine(inv, $"## List latency — {l.Sessions} concurrent sessions, {l.DurationSeconds} s measured after {l.WarmupSeconds} s warm-up").AppendLine();
-            sb.AppendLine(inv, $"{l.Requests:N0} requests, {l.ThroughputPerSecond:0.0} req/s, {l.Errors} errors. API peak RSS {l.Phase.ApiPeakRssMb} MB, API CPU {l.Phase.ApiCpuSeconds:0.0} s over {l.Phase.WallSeconds:0} s.").AppendLine();
+            sb.AppendLine(inv, $"{l.Requests:N0} requests, {l.ThroughputPerSecond:0.0} req/s, {l.Errors} errors (HTTP status counts: {string.Join(", ", l.StatusCounts.Select(kv => kv.Key + " × " + kv.Value))}). API peak RSS {l.Phase.ApiPeakRssMb} MB, API CPU {l.Phase.ApiCpuSeconds:0.0} s over {l.Phase.WallSeconds:0} s.").AppendLine();
             sb.AppendLine("| Request | Count | p50 ms | p95 ms | p99 ms | max ms | mean ms |").AppendLine("|---|---:|---:|---:|---:|---:|---:|");
             foreach (var (k, s) in l.ByRequest) sb.AppendLine(inv, $"| {k} | {s.Count:N0} | {s.P50} | {s.P95} | {s.P99} | {s.Max} | {s.Mean} |");
             sb.AppendLine(inv, $"| **all** | {l.Overall.Count:N0} | {l.Overall.P50} | {l.Overall.P95} | {l.Overall.P99} | {l.Overall.Max} | {l.Overall.Mean} |");
