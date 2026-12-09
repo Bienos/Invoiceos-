@@ -48,7 +48,7 @@ returned 500; Keycloak now has a readiness healthcheck and the API waits for it.
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 66, Errors: 0, Failed: 0, Skipped: 0, 43 s (Testcontainers PostgreSQL 17, 2026-12-09, commit de77fb6)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 72, Errors: 0, Failed: 0, Skipped: 0, 47 s (Testcontainers PostgreSQL 17, 2026-12-09, session-revocation commit)
 # AWS credentials present in the sandbox environment are never used: tests and terraform run with AWS_* variables unset.
 # gateway flow class repeated 3x: 7/7 each run
 ```
@@ -133,8 +133,11 @@ not yet measured on RDS/Fargate.
 - Monthly document volume allowance per plan: computed for display, not enforced.
 - UPO fetch-later job when the UPO is not available at acceptance: not implemented.
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
+- Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
+  only through SECURITY DEFINER functions); each `/api` request checks it, so a copied cookie stops working after logout, after
+  `POST /api/auth/logout-all` ("Wyloguj wszędzie" in the UI) and when the account is disabled (`SessionRevocationTests`, 5 tests).
 - Open security/operations items from the threat model and runbooks: no S3 blob store and no blob deletion (G-2), audit actor fields
-  forgeable by roles with INSERT (G-4), `ObjectCipher` needs crypto review (F-6), no server-side session revocation (F-10), no master-key
+  forgeable by roles with INSERT (G-4), `ObjectCipher` needs crypto review (F-6), no master-key
   re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure or job-table cleanup jobs (OPS-6), no operator API for outage
   declarations (OPS-5), no job-backlog metric or worker health endpoint, IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
@@ -162,5 +165,5 @@ not yet measured on RDS/Fargate.
 - Gateway export payload retention: 24 h (sealed at rest, purged by the read gateway).
 
 ## Next work
-Open items in the Known gaps list (G-2 S3 blob store + deletion first, then session revocation,
+Open items in the Known gaps list (G-2 retention/erasure jobs using blob deletion,
 retention jobs, operator APIs, metrics); first CI run on GitHub; everything in `docs/release/release-checklist.md` that needs external parties.

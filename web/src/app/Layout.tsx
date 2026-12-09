@@ -75,8 +75,10 @@ export function Layout() {
   }
 
   const section = location.pathname.split("/").filter(Boolean).slice(companyId ? 4 : 2)[0];
-  const logout = async () => {
-    await call(() => api.POST("/api/auth/logout"));
+  const logout = async (everywhere = false) => {
+    if (everywhere && !window.confirm("Zakończyć wszystkie sesje tego konta na wszystkich urządzeniach?")) return;
+    if (everywhere) await call(() => api.POST("/api/auth/logout-all"));
+    else await call(() => api.POST("/api/auth/logout"));
     await refreshCsrf().catch(() => undefined);
     qc.clear();
     navigate("/login");
@@ -125,6 +127,7 @@ export function Layout() {
           {session.data?.mode === "Dev" && <Tag tone="demo" title="Logowanie deweloperskie — tylko środowisko lokalne">DEV</Tag>}
         </span>
         <button type="button" className="ghost" onClick={() => void logout()}>Wyloguj</button>
+        <button type="button" className="ghost" onClick={() => void logout(true)} title="Kończy sesje na wszystkich urządzeniach">Wyloguj wszędzie</button>
       </header>
       <nav id="sidenav" className={`sidenav${menuOpen ? " open" : ""}`} aria-label="Sekcje">
         <ul>

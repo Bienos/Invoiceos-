@@ -15,6 +15,7 @@ public static class ClaimNames
     public const string Issuer = "ios:iss";
     public const string Subject = "ios:sub";
     public const string Mfa = "ios:mfa";
+    public const string SessionId = "ios:sid";
 }
 
 /// <summary>

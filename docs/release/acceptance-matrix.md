@@ -35,7 +35,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Local app | Production fails closed with demo adapter/auth | Verified | `ProductionGuardsTests` (no local master key, absence delay ≥ 30 min); `ApiHostingTests`; gateway options tests (`GatewayCoreTests`); production sends refused for demo company (`ApiBillingTests.Production_sends_cannot_be_enabled_for_demo_company`) |
 | Auth | MFA via provider | Verified locally | Keycloak realm with TOTP; API checks `amr` (`AuthSetup.cs`); managed production IdP not chosen (release checklist B5) |
 | Auth | Session/CSRF | Verified | `ApiWorkflowTests.Unauthenticated_requests_are_rejected_and_csrf_is_enforced`; `ApiOperationsTests.Session_and_antiforgery_survive_across_api_instances_with_encrypted_key_ring` |
-| Auth | Server-side session revocation on logout | Gap | Threat model F-10 |
+| Auth | Server-side session revocation on logout | Verified | `SessionRevocationTests` (copied cookie after logout, logout-all, disabled account, second API instance, no direct table access) |
 | Auth | Authorization, revoked memberships | Verified | `TenantIsolationTests.Grants_respect_role_ceiling_and_membership_revocation_cascades_immediately`, `Sql_role_ceiling_matches_domain_role_ceiling` |
 | Auth | Cross-tenant access: API | Verified | `ApiWorkflowTests.Cross_tenant_access_through_the_api_is_not_found` |
 | Auth | Cross-tenant access: DB | Verified | `TenantIsolationTests` (read/write, ungranted company, no context, pooled-connection leakage, FORCE RLS on all tenant tables); `WebhookInboxTests` (inbox rows invisible to other offices) |

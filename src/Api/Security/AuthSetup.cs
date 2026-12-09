@@ -58,9 +58,22 @@ public static class AuthSetup
             c.Cookie.SecurePolicy = o.SecureCookies ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
             c.Cookie.SameSite = SameSiteMode.Lax; // Lax is required for the OIDC code-flow redirect back to the BFF
             c.Cookie.Path = "/";
-            c.ExpireTimeSpan = TimeSpan.FromHours(Math.Clamp(o.SessionHours, 1, 24));
+            c.ExpireTimeSpan = TimeSpan.FromHours(SessionHoursOf(o));
             c.SlidingExpiration = false;
             c.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = 401; return Task.CompletedTask; };
+            // Server-side session check (migration 0021) on every API request: a revoked, expired or disabled-user session is
+            // rejected even if the cookie itself is still valid (copied cookie after logout). Static SPA files carry no data.
+            c.Events.OnValidatePrincipal = async ctx =>
+            {
+                if (!ctx.Request.Path.StartsWithSegments("/api")) return;
+                var p = ctx.Principal;
+                if (!Guid.TryParse(p?.FindFirstValue(ClaimNames.SessionId), out var sid) || !Guid.TryParse(p?.FindFirstValue(ClaimNames.UserId), out var uid)
+                    || !await ctx.HttpContext.RequestServices.GetRequiredService<IdentityService>().SessionActiveAsync(sid, uid, ctx.HttpContext.RequestAborted))
+                {
+                    ctx.RejectPrincipal();
+                    await ctx.HttpContext.SignOutAsync(Cookie);
+                }
+            };
             c.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = 403; return Task.CompletedTask; };
         });
         if (o.Mode != "Dev")
@@ -108,7 +121,9 @@ public static class AuthSetup
                     var identity = ctx.HttpContext.RequestServices.GetRequiredService<IdentityService>();
                     var (uid, disabled) = await identity.EnsureUserAsync(iss, sub, p.FindFirstValue("email") ?? "", p.FindFirstValue("name") ?? "", ctx.HttpContext.RequestAborted);
                     if (disabled) { ctx.Fail("USER_DISABLED"); return; }
-                    ctx.Principal = BuildPrincipal(uid, iss, sub, p.FindFirstValue("name") ?? p.FindFirstValue("email") ?? "", mfa, Oidc);
+                    var sid = await identity.OpenSessionAsync(uid, SessionHoursOf(o), ctx.HttpContext.RequestAborted);
+                    if (sid is null) { ctx.Fail("USER_DISABLED"); return; }
+                    ctx.Principal = BuildPrincipal(uid, iss, sub, p.FindFirstValue("name") ?? p.FindFirstValue("email") ?? "", mfa, Oidc, sid.Value);
                 };
                 x.Events.OnRemoteFailure = ctx =>
                 {
@@ -151,7 +166,9 @@ public static class AuthSetup
         return o;
     }
 
-    public static ClaimsPrincipal BuildPrincipal(Guid userId, string issuer, string subject, string name, bool mfa, string authType)
+    public static int SessionHoursOf(AuthOptions o) => Math.Clamp(o.SessionHours, 1, 24);
+
+    public static ClaimsPrincipal BuildPrincipal(Guid userId, string issuer, string subject, string name, bool mfa, string authType, Guid sessionId)
     {
         var id = new ClaimsIdentity(
         [
@@ -161,6 +178,7 @@ public static class AuthSetup
             new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
             new Claim(ClaimTypes.Name, name.Length > 200 ? name[..200] : name),
             new Claim(ClaimNames.Mfa, mfa ? "1" : "0"),
+            new Claim(ClaimNames.SessionId, sessionId.ToString()),
         ], authType, ClaimTypes.Name, ClaimTypes.Role);
         return new ClaimsPrincipal(id);
     }
@@ -223,11 +241,22 @@ public static class AuthSetup
             return o.Mode == "Dev" ? Results.Redirect("/login?dev=1") : Results.Challenge(new AuthenticationProperties { RedirectUri = target }, [Oidc]);
         }).AllowAnonymous().ExcludeFromDescription();
 
-        g.MapPost("/logout", async (HttpContext ctx) =>
+        g.MapPost("/logout", async (HttpContext ctx, IdentityService identity, CancellationToken ct) =>
         {
+            if (Guid.TryParse(ctx.User.FindFirstValue(ClaimNames.SessionId), out var sid) && Guid.TryParse(ctx.User.FindFirstValue(ClaimNames.UserId), out var uid))
+                await identity.RevokeSessionAsync(sid, uid, ct);
             await ctx.SignOutAsync(Cookie);
             return new Ack();
         }).AllowAnonymous();
+
+        // Ends every session of the signed-in user (all browsers/devices), e.g. after a lost laptop or a suspected cookie theft.
+        g.MapPost("/logout-all", async (HttpContext ctx, IdentityService identity, CancellationToken ct) =>
+        {
+            var uid = Guid.Parse(ctx.User.FindFirstValue(ClaimNames.UserId)!);
+            var revoked = await identity.RevokeAllSessionsAsync(uid, "LOGOUT_ALL", ct);
+            await ctx.SignOutAsync(Cookie);
+            return new RevokedSessions(revoked);
+        });
 
         g.MapGet("/session", (HttpContext ctx) => new SessionInfo(ctx.User.Identity?.IsAuthenticated == true && ctx.User.HasClaim(c => c.Type == ClaimNames.UserId),
             o.Mode, ctx.User.FindFirstValue(ClaimTypes.Name), ctx.User.FindFirstValue(ClaimNames.Mfa) == "1")).AllowAnonymous();
@@ -241,7 +270,9 @@ public static class AuthSetup
                 if (email.Length is < 3 or > 200 || !email.Contains('@', StringComparison.Ordinal)) throw AppException.Invalid("EMAIL_INVALID", "Podaj adres e-mail.");
                 var (uid, disabled) = await identity.EnsureUserAsync("dev-local", email, email, req.Name ?? email, ct);
                 if (disabled) throw new AppException(AppErrorKind.Forbidden, "USER_DISABLED", "Konto jest zablokowane.");
-                await ctx.SignInAsync(Cookie, BuildPrincipal(uid, "dev-local", email, req.Name ?? email, mfa: false, "Dev"));
+                var sid = await identity.OpenSessionAsync(uid, SessionHoursOf(o), ct)
+                    ?? throw new AppException(AppErrorKind.Forbidden, "USER_DISABLED", "Konto jest zablokowane.");
+                await ctx.SignInAsync(Cookie, BuildPrincipal(uid, "dev-local", email, req.Name ?? email, mfa: false, "Dev", sid));
                 return new IdResponse(uid);
             }).AllowAnonymous();
         }
@@ -251,3 +282,4 @@ public static class AuthSetup
 public sealed record CsrfToken(string Token);
 public sealed record SessionInfo(bool Authenticated, string Mode, string? Name, bool Mfa);
 public sealed record DevLogin(string? Email, string? Name);
+public sealed record RevokedSessions(int Revoked);

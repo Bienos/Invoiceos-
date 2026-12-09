@@ -27,6 +27,24 @@ public sealed class IdentityService(Db db)
             new CommandDefinition("SELECT user_id, disabled FROM app.upsert_user(@issuer, @subject, @email, @name)", new { issuer, subject, email, name }, tx, cancellationToken: ct)), ct);
     }
 
+    /// <summary>Opens a server-side session (migration 0021). Null when the user is disabled.</summary>
+    public Task<Guid?> OpenSessionAsync(Guid userId, int hours, CancellationToken ct) =>
+        db.RunSystemAsync((c, tx) => c.ExecuteScalarAsync<Guid?>(new CommandDefinition(
+            "SELECT app.session_open(@userId, @hours)", new { userId, hours }, tx, cancellationToken: ct)), ct);
+
+    /// <summary>True only for an unrevoked, unexpired session of this user whose account is enabled.</summary>
+    public Task<bool> SessionActiveAsync(Guid sessionId, Guid userId, CancellationToken ct) =>
+        db.RunSystemAsync((c, tx) => c.ExecuteScalarAsync<bool>(new CommandDefinition(
+            "SELECT app.session_active(@sessionId, @userId)", new { sessionId, userId }, tx, cancellationToken: ct)), ct);
+
+    public Task<int> RevokeSessionAsync(Guid sessionId, Guid userId, CancellationToken ct) =>
+        db.RunSystemAsync((c, tx) => c.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT app.session_revoke(@sessionId, @userId)", new { sessionId, userId }, tx, cancellationToken: ct)), ct);
+
+    public Task<int> RevokeAllSessionsAsync(Guid userId, string reason, CancellationToken ct) =>
+        db.RunSystemAsync((c, tx) => c.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT app.session_revoke_all(@userId, @reason)", new { userId, reason }, tx, cancellationToken: ct)), ct);
+
     public async Task<MeResponse> MeAsync(Guid userId, CancellationToken ct) =>
         await db.RunSystemAsync(async (c, tx) =>
         {
