@@ -6,6 +6,7 @@ using InvoiceOS.Application.Common;
 using InvoiceOS.Domain.Commercial;
 using InvoiceOS.Infrastructure.Database;
 using Dapper;
+using Npgsql;
 
 namespace InvoiceOS.Infrastructure.Features.Commercial;
 
@@ -192,11 +193,46 @@ public sealed class WebhookService(Db db)
         if (ev is null) return new Outcome("IGNORED", "EVENT_TYPE_UNSUPPORTED");
         var hash = Convert.ToHexStringLower(SHA256.HashData(rawBody));
 
-        var inserted = await db.RunSystemAsync(async (c, tx) => await c.ExecuteAsync(new CommandDefinition("""
-            INSERT INTO app.payment_webhook_events (provider, event_id, event_type, tenant_id, payload_sha256, signature_valid)
-            VALUES (@Provider, @EventId, @Type, @TenantId, @hash, true) ON CONFLICT (provider, event_id) DO NOTHING
-            """, new { ev.Provider, ev.EventId, ev.Type, ev.TenantId, hash }, tx, cancellationToken: ct)), ct);
-        if (inserted == 0) return new Outcome("DUPLICATE", null);
+        // Claim the inbox row: a new event, or an unprocessed one whose earlier claim expired (a previous attempt failed). A different
+        // payload under an already-seen event id is refused. Exactly one delivery processes an event at a time.
+        var claim = await db.RunSystemAsync(async (c, tx) =>
+        {
+            var claimed = await c.ExecuteScalarAsync<bool?>(new CommandDefinition("""
+                INSERT INTO app.payment_webhook_events (provider, event_id, event_type, tenant_id, payload_sha256, signature_valid, claimed_until)
+                VALUES (@Provider, @EventId, @Type, @TenantId, @hash, true, now() + make_interval(secs => @claimSeconds))
+                ON CONFLICT (provider, event_id) DO UPDATE SET claimed_until = now() + make_interval(secs => @claimSeconds)
+                  WHERE payment_webhook_events.processed_at IS NULL AND payment_webhook_events.payload_sha256 = EXCLUDED.payload_sha256
+                    AND (payment_webhook_events.claimed_until IS NULL OR payment_webhook_events.claimed_until < now())
+                RETURNING true
+                """, new { ev.Provider, ev.EventId, ev.Type, ev.TenantId, hash, claimSeconds = ClaimSeconds }, tx, cancellationToken: ct));
+            if (claimed == true) return "CLAIMED";
+            var row = await c.QuerySingleAsync<(string Hash, bool Processed)>(new CommandDefinition(
+                "SELECT payload_sha256, processed_at IS NOT NULL FROM app.payment_webhook_events WHERE provider = @Provider AND event_id = @EventId",
+                new { ev.Provider, ev.EventId }, tx, cancellationToken: ct));
+            return row.Hash != hash ? "MISMATCH" : row.Processed ? "DUPLICATE" : "IN_PROGRESS";
+        }, ct);
+        if (claim == "MISMATCH") return new Outcome("REJECTED", "EVENT_PAYLOAD_MISMATCH");
+        if (claim == "DUPLICATE") return new Outcome("DUPLICATE", null);
+        if (claim == "IN_PROGRESS") return new Outcome("IN_PROGRESS", null);
+        try
+        {
+            return await ApplyAsync(provider, ev, ct);
+        }
+        catch
+        {
+            // Release the claim so the provider's retry is processed at once (the claim would also expire on its own).
+            await db.RunSystemAsync(async (c, tx) => await c.ExecuteAsync(new CommandDefinition(
+                "UPDATE app.payment_webhook_events SET claimed_until = NULL WHERE provider = @Provider AND event_id = @EventId AND processed_at IS NULL",
+                new { ev.Provider, ev.EventId }, tx)), CancellationToken.None);
+            throw;
+        }
+    }
+
+    /// <summary>How long one delivery holds an event before another delivery may take it over.</summary>
+    internal const int ClaimSeconds = 120;
+
+    private async Task<Outcome> ApplyAsync(IPaymentProvider provider, PaymentEvent ev, CancellationToken ct)
+    {
         if (ev.TenantId is null || ev.Status is null || ev.PlanCode is null)
             return await Finish(ev, "IGNORED", ct);
 
@@ -224,16 +260,22 @@ public sealed class WebhookService(Db db)
                 if (status == "Active") await SubscriptionService.TelemetryAsync(s, "subscription_activated");
                 await s.ExecuteAsync("INSERT INTO app.onboarding_steps (tenant_id, step) VALUES (app.tenant_id(), 'plan') ON CONFLICT DO NOTHING");
             }
-            return n > 0 ? "APPLIED" : "STALE";
+            var outcome = n > 0 ? "APPLIED" : "STALE";
+            await MarkProcessedAsync(s.Connection, s.Transaction, ev, outcome, ct); // same transaction as the subscription change
+            return outcome;
         }, ct);
-        return await Finish(ev, result, ct, result == "REJECTED" ? "DEMO_EVENT_FOR_NON_DEMO_OFFICE" : null);
+        if (result == "REJECTED") return await Finish(ev, result, ct, "DEMO_EVENT_FOR_NON_DEMO_OFFICE");
+        return new Outcome(result, null);
     }
 
     private async Task<Outcome> Finish(PaymentEvent ev, string outcome, CancellationToken ct, string? reason = null)
     {
-        await db.RunSystemAsync(async (c, tx) => await c.ExecuteAsync(new CommandDefinition(
-            "UPDATE app.payment_webhook_events SET processed_at = now(), outcome = @outcome WHERE provider = @Provider AND event_id = @EventId",
-            new { outcome, ev.Provider, ev.EventId }, tx, cancellationToken: ct)), ct);
+        await db.RunSystemAsync((c, tx) => MarkProcessedAsync(c, tx, ev, outcome, ct), ct);
         return new Outcome(outcome, reason);
     }
+
+    private static Task<int> MarkProcessedAsync(NpgsqlConnection c, NpgsqlTransaction tx, PaymentEvent ev, string outcome, CancellationToken ct) =>
+        c.ExecuteAsync(new CommandDefinition(
+            "UPDATE app.payment_webhook_events SET processed_at = now(), outcome = @outcome, claimed_until = NULL WHERE provider = @Provider AND event_id = @EventId",
+            new { outcome, ev.Provider, ev.EventId }, tx, cancellationToken: ct));
 }

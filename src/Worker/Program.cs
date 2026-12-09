@@ -8,4 +8,6 @@ builder.Services.AddInvoiceOsInfrastructure(builder.Configuration, DbRole.Worker
 builder.Services.Configure<WorkerLoopOptions>(builder.Configuration.GetSection("Worker"));
 builder.Services.AddHostedService<WorkerLoop>();
 builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
-builder.Build().Run();
+var host = builder.Build();
+ProductionGuards.Enforce(host.Services, builder.Environment); // same production checks as the API
+host.Run();

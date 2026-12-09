@@ -81,7 +81,7 @@ public static class GatewayEndpoints
             var ok = await db.PingAsync(ct);
             if (ok && sp.GetService<DemoKsefSimulator>() is { } sim) ok = await sim.PingAsync(ct);
             return ok
-                ? Results.Ok(new { status = "ready", kind = kind.ToString(), environments = options.AllowedEnvironments, productionSends = options.ReleaseAllowsProductionSends })
+                ? Results.Ok(new { status = "ready" }) // unauthenticated: no configuration (environments, send flags) is disclosed
                 : Results.Json(new { status = "not-ready" }, statusCode: 503);
         });
 

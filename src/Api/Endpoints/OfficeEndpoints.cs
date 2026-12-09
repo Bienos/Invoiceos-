@@ -71,7 +71,13 @@ public static class OfficeEndpoints
             if (ms.Length > 65536) return Results.StatusCode(413);
             var headers = req.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase);
             var outcome = await hooks.ProcessAsync(provider, ms.ToArray(), headers, time.GetUtcNow(), ct);
-            return outcome.Result == "REJECTED" ? Results.BadRequest(new WebhookResponse(outcome.Result, outcome.Reason)) : Results.Ok(new WebhookResponse(outcome.Result, outcome.Reason));
+            // IN_PROGRESS: another delivery of the same event is being processed; 409 makes the provider retry later instead of dropping it.
+            return outcome.Result switch
+            {
+                "REJECTED" => Results.BadRequest(new WebhookResponse(outcome.Result, outcome.Reason)),
+                "IN_PROGRESS" => Results.Conflict(new WebhookResponse(outcome.Result, outcome.Reason)),
+                _ => Results.Ok(new WebhookResponse(outcome.Result, outcome.Reason)),
+            };
         }).AllowAnonymous().RequireRateLimiting("webhook").WithTags("Webhooks").Produces<WebhookResponse>();
 
         var o = api.MapGroup("/o/{officeId:guid}").WithTags("Office");

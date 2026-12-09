@@ -69,9 +69,8 @@ builder.Services.Configure<StaticFileOptions>(o => o.OnPrepareResponse = f =>
 
 var app = builder.Build();
 
-// Production refuses development-grade key material (envelope keys must be wrapped by a KMS-backed provider).
-if (app.Environment.IsProduction() && !app.Services.GetRequiredService<IMasterKeyProvider>().IsProductionGrade)
-    throw new InvalidOperationException("Production requires a production-grade master key provider (KMS).");
+// Production refuses development-grade key material (envelope keys must be wrapped by a KMS-backed provider) and test-only timing.
+ProductionGuards.Enforce(app.Services, app.Environment);
 
 app.UseForwardedHeaders();
 app.UseInvoiceOsSecurityHeaders();
