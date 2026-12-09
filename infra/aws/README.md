@@ -233,7 +233,7 @@ Savings Plans/Reserved Instances and free tiers are not included. 730 hours/mont
 | Component | Assumption | Unit price (verified) | ≈ USD/month |
 |-----------|------------|-----------------------|------------:|
 | Fargate api | 2 tasks × 1 vCPU / 2 GB, x86 | $0.04656 vCPU-h, $0.00511 GB-h | 82.90 |
-| Fargate worker | 1 × 1 vCPU / 2 GB | same | 41.45 |
+| Fargate worker | 1 × 1 vCPU / 4 GB (measured peak 1.8 GB reconciling 200k documents, see `docs/perf`) | same | 48.91 |
 | Fargate gateways | 2 × 0.5 vCPU / 1 GB | same | 41.45 |
 | Fargate migrator | a few minutes per release | same | < 0.10 |
 | RDS PostgreSQL | db.m7g.large Multi-AZ | $0.401 /h | 292.73 |
@@ -250,7 +250,7 @@ Savings Plans/Reserved Instances and free tiers are not included. 730 hours/mont
 | ECR | 10 GB images | $0.10 GB-mo | 1.00 |
 | CloudWatch Logs | 30 GB/month ingested; ~360 GB stored at 365-day retention | $0.63 GB ingest, $0.0324 GB-mo | 30.56 |
 | CloudWatch alarms | 15 standard alarms | $0.10 /alarm | 1.50 |
-| **Total (verified unit prices)** | | | **≈ 786** |
+| **Total (verified unit prices)** | | | **≈ 794** |
 
 Unverified (not in the files read, add when sizing): Container Insights metrics and performance log events (rough estimate $10–20),
 EFS AWS Backup storage, RDS Enhanced Monitoring log ingestion, Performance Insights beyond the 7-day free retention, ALB access-log

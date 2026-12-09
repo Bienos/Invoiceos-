@@ -219,7 +219,7 @@ variable "services" {
   }))
   default = {
     api           = { cpu = 1024, memory = 2048, desired_count = 2 }
-    worker        = { cpu = 1024, memory = 2048, desired_count = 1 }
+    worker        = { cpu = 1024, memory = 4096, desired_count = 1 }
     gateway-read  = { cpu = 512, memory = 1024, desired_count = 1 }
     gateway-write = { cpu = 512, memory = 1024, desired_count = 1 }
   }

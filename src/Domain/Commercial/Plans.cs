@@ -2,7 +2,7 @@ using InvoiceOS.Domain.Common;
 
 namespace InvoiceOS.Domain.Commercial;
 
-/// <summary>Price points are hypotheses for validation (docs/PRICING.md), not validated demand. Net PLN monthly.</summary>
+/// <summary>Price points are hypotheses for validation (docs/perf/cost-model.md, docs/TAX_RULES.md), not validated demand. Net PLN monthly.</summary>
 public sealed record Plan(string Code, string Name, decimal MonthlyNetPln, int MaxActiveCompanies, int IncludedDocumentsPerMonth, int MaxUsers, bool BillingModule, bool AutomationModule);
 
 public static class PlanCatalog
