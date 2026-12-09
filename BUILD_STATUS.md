@@ -48,7 +48,7 @@ returned 500; Keycloak now has a readiness healthcheck and the API waits for it.
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 80, Errors: 0, Failed: 0, Skipped: 0, 45 s (Testcontainers PostgreSQL 17, 2026-12-09, job-backlog commit)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 83, Errors: 0, Failed: 0, Skipped: 0, 48 s (Testcontainers PostgreSQL 17, 2026-12-09, outage four-eyes commit)
 # AWS credentials present in the sandbox environment are never used: tests and terraform run with AWS_* variables unset.
 # gateway flow class repeated 3x: 7/7 each run
 ```
@@ -145,10 +145,11 @@ not yet measured on RDS/Fargate.
   alarms (backlog age > 900 s or silent worker; dead jobs); worker `--healthcheck` on a loop heartbeat, wired in Compose and ECS
   (`WorkerHealthTests`, 2 tests; Terraform test `worker_liveness_and_job_backlog_are_monitored`; Compose worker reported healthy).
   Gateways: `--healthcheck` probes their own `/health/live` over loopback (`GatewayHealthProbeTests`, 9 tests; Compose: both healthy).
-- Open security/operations items from the threat model and runbooks: no retention job using blob deletion and no S3 adapter (G-2), no external
+- KSeF outage declarations (OPS-5, migration 0025): four-eyes operator commands `InvoiceOS.Migrator outage-propose|approve|reject|close|list`;
+  runtime roles see ACTIVE declarations only; reference must be an https gov.pl URL (`OutageDeclarationTests`, 3 tests; CLI checked on Compose).
+- Open security/operations items from the threat model and runbooks: no S3 blob adapter (G-2; EFS reference deployment), no external
   anchor for the audit hash-chain head (G-4 residual), `ObjectCipher` needs crypto review (F-6), no master-key
-  re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), no operator API for outage
-  declarations (OPS-5), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
+  re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
   audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.

@@ -100,7 +100,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | 3 | Guard: deterministic checks, corrections, coverage-aware, bank–ERP–KSeF matching, exception inbox, evidence, assignment, comments, bulk review, reopen, audit, month-end report/export | Verified | |
 | 4 | Automate: chart, typed rules, replay, shadow, regression, versions, conflicts, rollback, approvals, ERP buffer export + confirmation, policy-bound automation | Verified | vendor ERP connectors: external blocker |
 | 5 | Billing: customers/catalog, numbering, recurring, CSV/ERP orders, drafts, FA(3), totals/rounding, approval hash, write gateway | Verified | |
-| 5 | Interactive/batch sessions, encryption via SDK, UPO, offline/outage modes | Implemented, not verified externally | DEMO only; UPO fetch-later gap; outage declaration needs an operator API (OPS-5) |
+| 5 | Interactive/batch sessions, encryption via SDK, UPO, offline/outage modes | Implemented, not verified externally | DEMO only; UPO fetch-later gap; outage declarations via four-eyes operator commands (`OutageDeclarationTests`, migration 0025) |
 | 5 | Production sends default off | Verified | |
 | 6 | Intelligence: deterministic-first, optional model, suggestions only, default off | Verified (DEMO model) | real model: external blocker |
 | 7 | Commercial: Polish UI, onboarding checklist, plans 299/599/1199 PLN as hypotheses, subscription/trial, hosted payment adapter, settings, export/offboarding, trust center, telemetry | Implemented | provider sandbox not authorized; offboarding/erasure jobs are gaps (G-2, OPS-6) |

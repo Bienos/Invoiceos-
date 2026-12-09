@@ -1,4 +1,5 @@
 using InvoiceOS.Infrastructure.Database;
+using System.Globalization;
 using Microsoft.Extensions.Configuration;
 
 // Deployment-time database tool. Runs as a one-shot task in the deploy pipeline (never inside the API/Worker processes):
@@ -30,12 +31,42 @@ try
             Console.WriteLine($"Migrations: {applied.Count(m => m.AppliedNow)} applied, {applied.Count(m => !m.AppliedNow)} already present.");
             return 0;
         }
+        // KSeF outage declarations (runbook §7): four-eyes, the database refuses a decision by the proposer.
+        case "outage-propose":
+        {
+            var id = await OutageOperations.ProposeAsync(Required(cfg, "Database:Owner"), Required(cfg, "mode"), DateOnly.Parse(Required(cfg, "start"), CultureInfo.InvariantCulture),
+                cfg["end"] is { Length: > 0 } e ? DateOnly.Parse(e, CultureInfo.InvariantCulture) : null, cfg["total-failure"] == "true",
+                Required(cfg, "reference"), Required(cfg, "environment"), Required(cfg, "operator"), cts.Token);
+            Console.WriteLine($"Proposed outage declaration {id} (PENDING). A second operator must run: outage-approve --id {id} --operator <name>");
+            return 0;
+        }
+        case "outage-approve":
+        case "outage-reject":
+        {
+            var status = await OutageOperations.DecideAsync(Required(cfg, "Database:Owner"), Guid.Parse(Required(cfg, "id")), Required(cfg, "operator"),
+                command == "outage-approve", cts.Token);
+            Console.WriteLine($"Outage declaration {cfg["id"]}: {status}.");
+            return 0;
+        }
+        case "outage-close":
+        {
+            await OutageOperations.CloseAsync(Required(cfg, "Database:Owner"), Guid.Parse(Required(cfg, "id")),
+                DateOnly.Parse(Required(cfg, "end"), CultureInfo.InvariantCulture), Required(cfg, "operator"), cts.Token);
+            Console.WriteLine($"Outage declaration {cfg["id"]} closed on {cfg["end"]}.");
+            return 0;
+        }
+        case "outage-list":
+        {
+            foreach (var o in await OutageOperations.ListAsync(Required(cfg, "Database:Owner"), cts.Token))
+                Console.WriteLine($"{o.Id} {o.Status,-8} {o.Environment,-4} {o.Mode,-21} {o.StartDate:yyyy-MM-dd}..{(o.EndDate is { } d ? d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "open"),-10} by {o.EnteredBy}/{o.ApprovedBy ?? "-"} {o.OfficialReference}");
+            return 0;
+        }
         default:
-            Console.Error.WriteLine("Usage: InvoiceOS.Migrator bootstrap-roles | migrate");
+            Console.Error.WriteLine("Usage: InvoiceOS.Migrator bootstrap-roles | migrate | outage-propose --mode M --start YYYY-MM-DD [--end D] [--total-failure true] --reference URL --environment E --operator NAME | outage-approve|outage-reject --id ID --operator NAME | outage-close --id ID --end D --operator NAME | outage-list");
             return 2;
     }
 }
-catch (Exception ex) when (ex is InvalidOperationException or Npgsql.NpgsqlException)
+catch (Exception ex) when (ex is InvalidOperationException or FormatException or Npgsql.NpgsqlException)
 {
     // Message only: Npgsql messages do not contain passwords; connection strings are never printed.
     Console.Error.WriteLine($"{command} failed: {ex.GetType().Name}: {ex.Message}");

@@ -194,16 +194,22 @@ SELECT kind, last_error_code, count(*) FROM app.jobs WHERE status IN ('DEAD','FA
 - Never edit `fencing_token` or `lease_*` by hand on a RUNNING job.
 
 ## 7. KSeF outage declaration
-- Offline issuance modes require a row in `app.outage_declarations` (mode `OfflineUnavailability|Emergency`, dates, `total_failure`,
-  `official_reference` 3–500 chars, environment, `entered_by`). Runtime roles can only SELECT. **Entry is an operator action as
-  `invoiceos_owner`** (no API; gap OPS-5).
-- Preconditions: an **official** MF announcement exists (MF/KSeF status page or BIP). Record its exact URL/reference. Do not declare on
+- Offline issuance modes (`OfflineUnavailability|Emergency`) need an **ACTIVE** row in `app.outage_declarations`. Runtime roles see
+  ACTIVE rows only (RLS, migration 0025) and cannot write. Declarations are entered with the migrator image as a one-off task that
+  connects as `invoiceos_owner`, **four-eyes**: one operator proposes (PENDING), a different operator approves (ACTIVE) or rejects.
+  The database refuses a decision by the proposer (`OUTAGE_FOUR_EYES`), a reference that is not an https URL on a `gov.pl` host
+  (`OUTAGE_REFERENCE_NOT_OFFICIAL`) and a start date more than one day ahead. Operator names are recorded as given; the authenticated
+  identity is the cloud principal that ran the task (CloudTrail `RunTask`).
+- Preconditions: an **official** MF announcement exists (MF/KSeF status page or BIP). Record its exact URL. Do not declare on
   the basis of our own errors or timeouts: those are handled by retries and reconciliation.
-```sql
--- as invoiceos_owner, four-eyes; official_reference must be the MF source (URL + publication timestamp)
-INSERT INTO app.outage_declarations (mode, start_date, end_date, total_failure, official_reference, environment, entered_by)
-VALUES ('OfflineUnavailability', DATE 'YYYY-MM-DD', NULL, false, 'https://… (MF announcement, published …)', 'PROD', 'operator:<name>');
 ```
+InvoiceOS.Migrator outage-propose --mode OfflineUnavailability --start YYYY-MM-DD [--end YYYY-MM-DD] [--total-failure true] \
+    --reference https://…gov.pl/… --environment PROD --operator <name-1>
+InvoiceOS.Migrator outage-approve --id <id> --operator <name-2>      # or outage-reject
+InvoiceOS.Migrator outage-close   --id <id> --end YYYY-MM-DD --operator <name>
+InvoiceOS.Migrator outage-list
+```
+  (Verified against the local Compose database on 2026-12-09: propose → self-approve refused with exit 1 → reject by a second operator.)
 - Deadlines are computed by domain code (`UT:Common/CommonTests.Offline_deadlines_follow_mf_documented_example`,
   `…Emergency_mode_resets_on_new_announcement_and_total_failure_lifts_obligation`). Verify current MF rules before use. Do not rely on
   this runbook for legal deadlines.
@@ -218,6 +224,6 @@ VALUES ('OfflineUnavailability', DATE 'YYYY-MM-DD', NULL, false, 'https://… (M
 | OPS-2 | No CLI/API for Data Protection key revocation. |
 | OPS-3 | No master-key rotation or re-wrap tooling. Local provider is single-key. |
 | OPS-4 | Tenant data-key rotation is not implemented. |
-| OPS-5 | No operator API for outage declarations. Raw SQL as owner is required. |
+| OPS-5 | Fixed (migration 0025): four-eyes operator commands in the migrator image (`OutageDeclarationTests`). No web UI for operators. |
 | OPS-6 | Partly fixed (migration 0023): the worker scheduler hourly purges finished jobs of re-runnable kinds older than `Platform:JobRetentionDays` (default 30, minimum 7) and erases blobs of expired exports. Rows of financial-write kinds (`ksef.submit`, `ksef.reconcile_submission`, `rules.apply`, `billing.recurring`) and of unlisted kinds are kept as duplicate-issue protection until a legal retention period is set. |
 | OPS-7 | PITR, snapshot, blob-versioning and backup-account settings exist only as requirements (no IaC). |

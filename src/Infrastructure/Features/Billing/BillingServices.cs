@@ -482,7 +482,7 @@ public sealed class InvoiceService(ObjectStorage storage, SubscriptionService su
         if (mode == IssuanceMode.Online) throw AppException.Invalid("MODE_ONLINE", "Faktura ma tryb online — użyj wysyłki do KSeF.");
         var conn = await WriteConnectionAsync(s, companyId);
         var decls = (await s.QueryAsync<(Guid Id, string Mode, DateOnly Start, DateOnly? End, string Ref, bool Total)>(
-            "SELECT id, mode, start_date, end_date, official_reference, total_failure FROM app.outage_declarations WHERE environment = @env", new { env = conn.Environment }))
+            "SELECT id, mode, start_date, end_date, official_reference, total_failure FROM app.outage_declarations WHERE environment = @env AND status = 'ACTIVE'", new { env = conn.Environment }))
             .Select(d => new OutageDeclaration(d.Id, Enum.Parse<IssuanceMode>(d.Mode), d.Start, d.End, d.Ref, d.Total)).ToList();
         OfflineDeadline deadline;
         try { deadline = OfflineDeadlineCalculator.Compute(mode, row.IssueDate, decls, PolishBusinessCalendar.Instance); }
