@@ -210,20 +210,24 @@ public sealed class DemoKsefSimulator(ScopedDb sim, TimeProvider time) : IKsefAd
     }
 
     private sealed record StatusRow(string? KsefNumber, int StatusCode, string StatusDescription, DateTimeOffset ReadyAt, DateTimeOffset ReceivedAt,
-        string InvoiceNumber, string SellerNip, string Sha256Hex, string? SessionReference);
+        string InvoiceNumber, string SellerNip, string Sha256Hex, string? SessionReference, bool UpoLate);
+
+    /// <summary>[DEMO-FAULT:UPO_LATE]: the confirmation becomes downloadable this long after acceptance.</summary>
+    public static readonly TimeSpan DemoUpoLateDelay = TimeSpan.FromMinutes(2);
 
     public Task<SubmissionStatusResponse> StatusAsync(GatewayCall call, SubmissionStatusRequest r, CancellationToken ct) =>
         sim.InScopeAsync(call.Connection.TenantId, call.Connection.CompanyId, async (conn, tx) =>
         {
             var row = await conn.QuerySingleOrDefaultAsync<StatusRow>(new CommandDefinition("""
-                SELECT ksef_number, status_code, status_description, ready_at, received_at, invoice_number, seller_nip, sha256_hex, session_reference
+                SELECT ksef_number, status_code, status_description, ready_at, received_at, invoice_number, seller_nip, sha256_hex, session_reference,
+                       position(convert_to('[DEMO-FAULT:UPO_LATE]', 'UTF8') in xml) > 0 AS upo_late
                 FROM sim.invoices WHERE element_reference = @el AND direction = 'OUTGOING'
                 """, new { el = r.ElementReference }, tx, cancellationToken: ct));
             if (row is null) return new SubmissionStatusResponse("UNKNOWN", null, Prefix + "Nieznany numer referencyjny", null, null, null);
             if (row.ReadyAt > time.GetUtcNow()) return new SubmissionStatusResponse("PROCESSING", 150, Prefix + "Trwa przetwarzanie", null, null, null);
             var status = KsefStatusMapping.SessionInvoiceStatus(row.StatusCode);
             string? upo = null;
-            if (status == "ACCEPTED") upo = Convert.ToBase64String(DemoUpo(row));
+            if (status == "ACCEPTED" && (!row.UpoLate || time.GetUtcNow() >= row.ReadyAt + DemoUpoLateDelay)) upo = Convert.ToBase64String(DemoUpo(row));
             return new SubmissionStatusResponse(status, row.StatusCode, row.StatusDescription, row.KsefNumber, status == "ACCEPTED" ? row.ReadyAt : null, upo);
         }, ct);
 

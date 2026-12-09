@@ -10,6 +10,7 @@ using InvoiceOS.KsefContracts;
 namespace InvoiceOS.Infrastructure.Features.Billing;
 
 public sealed record ReconcilePayload(Guid InvoiceId, Guid AttemptId, int Round);
+public sealed record UpoPayload(Guid InvoiceId, Guid AttemptId, int Round);
 
 /// <summary>Reconciliation policy. <see cref="AbsenceProofDelay"/>: minimum time after an attempt started before a conclusive "not found" in
 /// KSeF counts as proof of absence (KSeF registers invoices asynchronously). Default 60 minutes — a deliberate, documented policy value.</summary>
@@ -25,6 +26,60 @@ public sealed class SubmissionProcessor(Db worker, IKsefWriteGatewayClient gatew
 {
     public const string ReconcileJobKind = "ksef.reconcile_submission";
     public const int MaxReconcileRounds = 30;
+    public const string FetchUpoJobKind = "ksef.fetch_upo";
+    /// <summary>Back-off 1, 2, 4 … min capped at 6 h; 12 rounds ≈ 1.5 days before a person is asked to look.</summary>
+    public const int MaxUpoRounds = 12;
+
+    internal static TimeSpan UpoDelay(int round) => TimeSpan.FromSeconds(Math.Min(21600, 60 * Math.Pow(2, Math.Min(round, 10))));
+
+    /// <summary>Downloads a UPO that was not available when the invoice was accepted. Never changes the invoice's status or KSeF number:
+    /// the only write is attaching the UPO object to an accepted invoice that has none.</summary>
+    public async Task<Outcome> FetchUpoAsync(AccessContext ctx, ClaimedJob job, CancellationToken ct)
+    {
+        var companyId = job.CompanyId ?? throw new InvalidOperationException("Company job without company.");
+        var p = job.PayloadAs<UpoPayload>();
+        var a = await worker.RunAsync(ctx, async s =>
+        {
+            await s.AssertFenceAsync(job);
+            return await s.QuerySingleOrDefaultAsync<(string State, string? Element, string? Session, string? Ksef, Guid? Upo)?>("""
+                SELECT a.state, a.element_reference, ks.reference_number, a.ksef_number, i.upo_object_id
+                FROM app.submission_attempts a JOIN app.invoices i ON i.tenant_id = a.tenant_id AND i.company_id = a.company_id AND i.id = a.invoice_id
+                LEFT JOIN app.ksef_sessions ks ON ks.tenant_id = a.tenant_id AND ks.company_id = a.company_id AND ks.id = a.session_id
+                WHERE a.company_id = @companyId AND a.id = @attempt AND a.invoice_id = @invoice
+                """, new { companyId, attempt = p.AttemptId, invoice = p.InvoiceId });
+        }, ct);
+        if (a is null || a.Value.State != "Accepted") return new Outcome("NOT_ACCEPTED", null);
+        if (a.Value.Upo is not null) return new Outcome("ALREADY_PRESENT", null);
+        if (a.Value.Element is null || a.Value.Session is null) return new Outcome("NO_SESSION_REFERENCE", null);
+
+        var connRef = new ConnectionRef(job.TenantId, companyId, job.ConnectionId!.Value, job.ConnectionEpoch ?? 0);
+        var st = await gateway.StatusAsync(new SubmissionStatusRequest(connRef, a.Value.Session, a.Value.Element), ct);
+        // Only a UPO for the same accepted invoice counts; a different KSeF number is never attached.
+        var upo = st.Status == "ACCEPTED" && st.KsefNumber == a.Value.Ksef ? st.UpoXmlBase64 : null;
+
+        return await worker.RunAsync(ctx, async s =>
+        {
+            await s.AssertFenceAsync(job);
+            if (upo is null)
+            {
+                if (p.Round + 1 >= MaxUpoRounds)
+                {
+                    await s.AuditAsync("invoice.upo_missing", "invoice", p.InvoiceId.ToString(), companyId, new { attempt = p.AttemptId, rounds = p.Round + 1 });
+                    return new Outcome("UPO_MISSING_HUMAN", null);
+                }
+                await s.EnqueueAsync(new JobRequest(FetchUpoJobKind, $"upo:{p.AttemptId:N}:{p.Round + 1}", companyId, p with { Round = p.Round + 1 },
+                    RunAfter: time.GetUtcNow().Add(UpoDelay(p.Round + 1)), MaxAttempts: 5, RequestedBy: job.RequestedBy, ConnectionId: job.ConnectionId, ConnectionEpoch: job.ConnectionEpoch));
+                return new Outcome("UPO_PENDING", null);
+            }
+            var obj = (await storage.PutBytesAsync(s, companyId, "UPO", "application/xml", Convert.FromBase64String(upo))).Id;
+            var n = await s.ExecuteAsync("""
+                UPDATE app.invoices SET upo_object_id = @obj, updated_at = now(), row_version = row_version + 1
+                WHERE company_id = @companyId AND id = @id AND status = 'Accepted' AND upo_object_id IS NULL
+                """, new { companyId, id = p.InvoiceId, obj });
+            if (n == 1) await s.AuditAsync("invoice.upo_received", "invoice", p.InvoiceId.ToString(), companyId, new { attempt = p.AttemptId, round = p.Round });
+            return new Outcome(n == 1 ? "UPO_STORED" : "ALREADY_PRESENT", null);
+        }, ct);
+    }
 
     public sealed record Outcome(string Result, TimeSpan? RetryAfter);
 
@@ -222,6 +277,10 @@ public sealed class SubmissionProcessor(Db worker, IKsefWriteGatewayClient gatew
                 WHERE company_id = @companyId AND id = @id
                 """, new { companyId, id = p.InvoiceId, st = invStatus, ksef = ksefNumber, upo = upoObj });
             if (newState == "Accepted") await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), invoices: 1);
+            // Accepted without a UPO (not downloadable yet): fetch it later instead of leaving the invoice without proof of receipt.
+            if (newState == "Accepted" && upoObj is null && a.Value.Element is not null && a.Value.Session is not null)
+                await s.EnqueueAsync(new JobRequest(FetchUpoJobKind, $"upo:{p.AttemptId:N}:0", companyId, new UpoPayload(p.InvoiceId, p.AttemptId, 0),
+                    RunAfter: time.GetUtcNow().Add(UpoDelay(0)), MaxAttempts: 5, RequestedBy: job.RequestedBy, ConnectionId: job.ConnectionId, ConnectionEpoch: job.ConnectionEpoch));
             await s.AuditAsync("invoice.ksef_" + newState.ToLowerInvariant(), "invoice", p.InvoiceId.ToString(), companyId, new { attempt = p.AttemptId, code });
             return new Outcome(newState, null);
         }, ct);

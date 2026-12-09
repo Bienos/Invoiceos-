@@ -37,7 +37,7 @@ public sealed class JobRunner(
     public static readonly IReadOnlyList<string> Kinds =
     [
         "import.xml", "import.erp", "import.bank", "import.orders", "import.posting_confirmation", "recon.run", "rules.apply", "billing.recurring",
-        ConnectionService.SyncJobKind, InvoiceService.SubmitJobKind, SubmissionProcessor.ReconcileJobKind, DataExportService.JobKind, AiSuggestionService.JobKind,
+        ConnectionService.SyncJobKind, InvoiceService.SubmitJobKind, SubmissionProcessor.ReconcileJobKind, SubmissionProcessor.FetchUpoJobKind, DataExportService.JobKind, AiSuggestionService.JobKind,
     ];
 
     public async Task<int> RunOnceAsync(string workerId, int max, CancellationToken ct, IReadOnlyCollection<string>? kinds = null)
@@ -166,6 +166,8 @@ public sealed class JobRunner(
                 return JobOutcome.Done(new { result = (await submissions.SubmitAsync(ContextFor(job), job, ct)).Result });
             case SubmissionProcessor.ReconcileJobKind:
                 return JobOutcome.Done(new { result = (await submissions.ReconcileAsync(ContextFor(job), job, ct)).Result });
+            case SubmissionProcessor.FetchUpoJobKind:
+                return JobOutcome.Done(new { result = (await submissions.FetchUpoAsync(ContextFor(job), job, ct)).Result });
             default:
                 throw new AppException(AppErrorKind.Validation, "JOB_KIND_UNKNOWN", "Unknown job kind.");
         }

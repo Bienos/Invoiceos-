@@ -115,6 +115,40 @@ public sealed class GatewayFlowTests(PostgresFixture pg)
     }
 
     [Fact]
+    public async Task Upo_not_yet_available_at_acceptance_is_fetched_later_without_touching_the_invoice()
+    {
+        await using var x = await StartAsync("gw-upo-late@example.test");
+        var (id, rv, _) = await ApprovedInvoiceAsync(x, "Usługa DEMO [DEMO-FAULT:UPO_LATE]");
+        await DemoConnectionAsync(x, "KSEF_WRITE");
+        await SubmitAndDrainAsync(x, id, rv);
+
+        await RunDueFollowUpsAsync(x); // reconciliation: accepted, confirmation not downloadable yet
+        var inv = await InvoiceAsync(x, id);
+        Assert.Equal("Accepted", Status(inv));
+        var ksef = inv.GetProperty("invoice").GetProperty("ksefNumber").GetString()!;
+        Assert.Equal(HttpStatusCode.NotFound, (await x.Client.Http.GetAsync($"{x.BasePath}/invoices/{id}/upo")).StatusCode);
+
+        await RunDueFollowUpsAsync(x); // still not available: the fetch reschedules itself, the invoice is unchanged
+        Assert.Equal(HttpStatusCode.NotFound, (await x.Client.Http.GetAsync($"{x.BasePath}/invoices/{id}/upo")).StatusCode);
+        Assert.Equal(1, await pg.AdminScalarAsync<long>(
+            "SELECT count(*) FROM app.jobs WHERE company_id = @c AND kind = 'ksef.fetch_upo' AND status = 'QUEUED'", new { c = x.Company }));
+
+        // The simulator makes the confirmation available (as if the delay had passed); the next round stores it.
+        await pg.AdminExecAsync("UPDATE sim.invoices SET ready_at = ready_at - interval '3 minutes' WHERE company_id = @c", new { c = x.Company });
+        await RunDueFollowUpsAsync(x);
+        inv = await InvoiceAsync(x, id);
+        Assert.Equal("Accepted", Status(inv));
+        Assert.Equal(ksef, inv.GetProperty("invoice").GetProperty("ksefNumber").GetString());
+        var upo = Encoding.UTF8.GetString(await x.Client.Http.GetByteArrayAsync($"{x.BasePath}/invoices/{id}/upo"));
+        Assert.Contains(ksef, upo, StringComparison.Ordinal);
+        Assert.Equal(1, await pg.AdminScalarAsync<long>(
+            "SELECT count(*) FROM app.audit_log WHERE company_id = @c AND action = 'invoice.upo_received'", new { c = x.Company }));
+        Assert.Equal(0, await pg.AdminScalarAsync<long>(
+            "SELECT count(*) FROM app.jobs WHERE company_id = @c AND kind = 'ksef.fetch_upo' AND status = 'QUEUED'", new { c = x.Company }));
+        Assert.Equal(1, await SimulatorInvoicesAsync(x)); // nothing was resent
+    }
+
+    [Fact]
     public async Task Lost_response_is_an_unknown_outcome_resolved_by_hash_lookup_without_resending()
     {
         await using var x = await StartAsync("gw-unknown@example.test");

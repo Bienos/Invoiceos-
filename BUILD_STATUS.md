@@ -48,7 +48,7 @@ returned 500; Keycloak now has a readiness healthcheck and the API waits for it.
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 83, Errors: 0, Failed: 0, Skipped: 0, 48 s (Testcontainers PostgreSQL 17, 2026-12-09, outage four-eyes commit)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 84, Errors: 0, Failed: 0, Skipped: 0, 57 s (Testcontainers PostgreSQL 17, 2026-12-09, UPO fetch-later commit)
 # AWS credentials present in the sandbox environment are never used: tests and terraform run with AWS_* variables unset.
 # gateway flow class repeated 3x: 7/7 each run
 ```
@@ -131,7 +131,6 @@ not yet measured on RDS/Fargate.
 ## Known gaps (truthful dispositions, not done)
 - PDF visualization of invoices: not implemented.
 - Monthly document volume allowance per plan: computed for display, not enforced.
-- UPO fetch-later job when the UPO is not available at acceptance: not implemented.
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
   only through SECURITY DEFINER functions); each `/api` request checks it, so a copied cookie stops working after logout, after
@@ -147,6 +146,9 @@ not yet measured on RDS/Fargate.
   Gateways: `--healthcheck` probes their own `/health/live` over loopback (`GatewayHealthProbeTests`, 9 tests; Compose: both healthy).
 - KSeF outage declarations (OPS-5, migration 0025): four-eyes operator commands `InvoiceOS.Migrator outage-propose|approve|reject|close|list`;
   runtime roles see ACTIVE declarations only; reference must be an https gov.pl URL (`OutageDeclarationTests`, 3 tests; CLI checked on Compose).
+- UPO fetch-later (migration 0026): an invoice accepted without a downloadable UPO gets a `ksef.fetch_upo` job that only attaches the
+  UPO (never changes status or KSeF number, never resends); DEMO fault `[DEMO-FAULT:UPO_LATE]`
+  (`GatewayFlowTests.Upo_not_yet_available_at_acceptance_is_fetched_later_without_touching_the_invoice`).
 - Open security/operations items from the threat model and runbooks: no S3 blob adapter (G-2; EFS reference deployment), no external
   anchor for the audit hash-chain head (G-4 residual), `ObjectCipher` needs crypto review (F-6), no master-key
   re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
@@ -163,7 +165,7 @@ not yet measured on RDS/Fargate.
   this release (its terms of use were not reviewed here): connections accept DEMO (= InvoiceOS simulator), TEST and PROD only.
 - To verify on MF TEST once credentials exist (assumptions recorded, not verified): export part hash is SHA-256 (base64) of the encrypted part
   bytes; export status 420 ("from" after HWM) handled as an empty ready package; UPO retrievable by KSeF number right after acceptance (if not,
-  the invoice is Accepted with UPO missing — fetch-later job still to be added); session status codes per SDK constants.
+  the invoice is Accepted and job `ksef.fetch_upo` retries the download with back-off 1 min → 6 h, 12 rounds, then audit `invoice.upo_missing`; acceptance found only by hash lookup has no session reference, so no UPO is fetched — recorded, needs a person); session status codes per SDK constants.
 - Simulator simplification: duplicate rule = same seller NIP + invoice number already accepted (MF's exact duplicate rule is not reproduced).
 - Payment provider: no sandbox credentials authorised; only the DEMO provider with synthetic signed webhooks exists; live provider fails closed.
 - ERP vendor formats (Optima, Symfonia, enova, Rewizor…): no licensed specs; only the neutral `invoiceos.erp-neutral/1` manifest format is supported, vendor formats fail closed.
