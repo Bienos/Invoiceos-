@@ -1,0 +1,21 @@
+# Example values — every value below is a PLACEHOLDER. Copy to <env>.tfvars outside the repository (or keep only non-sensitive
+# values in a private config repo). Nothing here is a secret: secrets are put into Secrets Manager out of band.
+aws_account_id      = "000000000000"
+region              = "eu-central-1"
+environment         = "staging"
+public_hostname     = "invoiceos.example.com"
+acm_certificate_arn = "arn:aws:acm:eu-central-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+oidc_authority      = "https://idp.example.com/realms/invoiceos"
+oidc_client_id      = "invoiceos-bff"
+release_image_tag   = "0000000000000000000000000000000000000000" # git commit SHA of the release build
+
+# Production safety gates — defaults shown; every live mutation is off unless explicitly enabled.
+aspnetcore_environment          = "Staging"
+ksef_read_allowed_environments  = ["DEMO"]
+ksef_write_allowed_environments = ["DEMO"]
+ksef_production_enabled         = false
+release_allows_production_sends = false
+enable_demo_payments            = false
+
+monthly_budget_usd         = 1500
+budget_notification_emails = []
