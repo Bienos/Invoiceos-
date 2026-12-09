@@ -9,10 +9,11 @@
     "dev": "vite",
     "gen:api": "openapi-typescript ../contracts/openapi.v1.json -o src/api/schema.d.ts",
     "check:api": "openapi-typescript ../contracts/openapi.v1.json -o .api-check.d.ts && node scripts/same.mjs src/api/schema.d.ts .api-check.d.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.e2e.json --noEmit",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.json --noEmit && vite build"
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.7",
@@ -23,7 +24,9 @@
     "react-router": "8.5.3"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "9.39.5",
+    "@playwright/test": "1.63.0",
     "@testing-library/jest-dom": "8.0.0",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.14",
@@ -38,6 +41,7 @@
     "globals": "17.15.0",
     "jsdom": "31.0.1",
     "openapi-typescript": "7.13.0",
+    "playwright-core": "1.63.0",
     "typescript": "5.9.3",
     "typescript-eslint": "8.75.0",
     "vite": "8.4.2",

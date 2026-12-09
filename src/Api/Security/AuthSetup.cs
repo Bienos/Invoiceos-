@@ -84,6 +84,15 @@ public static class AuthSetup
                 x.Scope.Add("email");
                 x.CorrelationCookie.SecurePolicy = o.SecureCookies ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
                 x.NonceCookie.SecurePolicy = o.SecureCookies ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
+                if (!o.SecureCookies)
+                {
+                    // Development/Testing over plain HTTP only (enforced above). The handler's default SameSite=None (needed for a
+                    // cross-site form_post callback) requires Secure, so browsers drop these cookies over HTTP and the callback fails
+                    // with "Correlation failed". The local IdP and BFF are same-site (localhost), so Lax still reaches the callback.
+                    // With secure cookies (every other environment) the defaults stay: SameSite=None; Secure.
+                    x.CorrelationCookie.SameSite = SameSiteMode.Lax;
+                    x.NonceCookie.SameSite = SameSiteMode.Lax;
+                }
                 x.Events.OnTokenValidated = async ctx =>
                 {
                     var p = ctx.Principal!;

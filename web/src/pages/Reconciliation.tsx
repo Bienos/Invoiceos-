@@ -23,8 +23,15 @@ export default function ReconciliationPage() {
 function KsefErp() {
   const { officeId, companyId } = useCompanyScope();
   const path = { officeId, companyId };
+  // The run row is written by the worker after the request is accepted, so right after "Uruchom" the list may not contain it yet:
+  // keep polling (bounded) until a new run appears, then follow its status.
+  const [awaiting, setAwaiting] = useState<{ count: number; until: number } | null>(null);
   const runs = useQuery({ queryKey: ["c", companyId, "recon-runs"], queryFn: () => call(() => api.GET("/api/o/{officeId}/c/{companyId}/recon-runs", { params: { path } })),
-    refetchInterval: (q) => (q.state.data?.some((r) => r.status === "QUEUED" || r.status === "RUNNING") ? 3000 : false) });
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      if (d?.some((r) => r.status === "QUEUED" || r.status === "RUNNING")) return 3000;
+      return awaiting && (d?.length ?? 0) <= awaiting.count && Date.now() < awaiting.until ? 2000 : false;
+    } });
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -45,12 +52,13 @@ function KsefErp() {
           { key: "c", header: "Uruchomiono", cell: (r) => dateTime(r.createdAt) },
         ]} />
       )}</Q>
-      <RunDialog open={open} onClose={() => setOpen(false)} officeId={officeId} companyId={companyId} />
+      <RunDialog open={open} onClose={() => setOpen(false)} officeId={officeId} companyId={companyId}
+        onStarted={() => setAwaiting({ count: runs.data?.length ?? 0, until: Date.now() + 60_000 })} />
     </>
   );
 }
 
-function RunDialog({ open, onClose, officeId, companyId }: { open: boolean; onClose: () => void; officeId: string; companyId: string }) {
+function RunDialog({ open, onClose, officeId, companyId, onStarted }: { open: boolean; onClose: () => void; officeId: string; companyId: string; onStarted: () => void }) {
   const path = { officeId, companyId };
   const initial = monthBounds(monthIso());
   const [from, setFrom] = useState(initial.from);
@@ -68,7 +76,7 @@ function RunDialog({ open, onClose, officeId, companyId }: { open: boolean; onCl
     () => call(() => api.POST("/api/o/{officeId}/c/{companyId}/recon-runs", { params: { path, header: { "Idempotency-Key": key } }, body: {
       periodFrom: from, periodTo: to, erpSnapshotId: snapshot || null, amountTolerance: tol!, requirePostedInErp: req,
     } })),
-    { success: "Uzgodnienie zlecone. Wynik pojawi się na liście.", invalidate: [["c", companyId], ["o", officeId]], onSuccess: () => { setKey(crypto.randomUUID()); onClose(); } },
+    { success: "Uzgodnienie zlecone. Wynik pojawi się na liście.", invalidate: [["c", companyId], ["o", officeId]], onSuccess: () => { setKey(crypto.randomUUID()); onStarted(); onClose(); } },
   );
   return (
     <Dialog open={open} title="Uruchom uzgodnienie KSeF ↔ ERP" onClose={onClose} footer={<>

@@ -5,7 +5,7 @@ import jsxA11y from "eslint-plugin-jsx-a11y";
 import globals from "globals";
 
 export default tseslint.config(
-  { ignores: ["dist", "node_modules", "src/api/schema.d.ts", ".api-check.d.ts"] },
+  { ignores: ["dist", "node_modules", "test-results", "playwright-report", "src/api/schema.d.ts", ".api-check.d.ts"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   jsxA11y.flatConfigs.strict,
@@ -23,4 +23,6 @@ export default tseslint.config(
     },
   },
   { files: ["scripts/**/*.mjs"], languageOptions: { globals: { ...globals.node } } },
+  // Playwright end-to-end suite and its config run in Node (the browser side is driven through Playwright).
+  { files: ["e2e/**/*.ts", "playwright.config.ts"], languageOptions: { globals: { ...globals.node } } },
 );
