@@ -24,7 +24,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 ## Verified results (exact commands)
 ```
 dotnet build InvoiceOS.sln              # 0 errors (analyzers as errors)
-cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 148, Errors: 0, Failed: 0, Skipped: 0 (2026-12-09, commit de77fb6)
+cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 157, Errors: 0, Failed: 0, Skipped: 0 (2026-12-09, gateway-healthcheck commit)
 ```
 Covered by these tests:
 - FA(3) builder: generated XML for VAT 23%, multi-rate + zw, correction (KOR, by difference with StanPrzed) validates against the official `schemat_FA(3)_v1-0E.xsd` (offline, no network resolution); deterministic hash; official SDK sample validates.
@@ -144,10 +144,11 @@ not yet measured on RDS/Fargate.
 - Job backlog metric and worker liveness (migration 0024): JSON `JobBacklog` log line every scheduler tick, CloudWatch metric filters and
   alarms (backlog age > 900 s or silent worker; dead jobs); worker `--healthcheck` on a loop heartbeat, wired in Compose and ECS
   (`WorkerHealthTests`, 2 tests; Terraform test `worker_liveness_and_job_backlog_are_monitored`; Compose worker reported healthy).
+  Gateways: `--healthcheck` probes their own `/health/live` over loopback (`GatewayHealthProbeTests`, 9 tests; Compose: both healthy).
 - Open security/operations items from the threat model and runbooks: no retention job using blob deletion and no S3 adapter (G-2), no external
   anchor for the audit hash-chain head (G-4 residual), `ObjectCipher` needs crypto review (F-6), no master-key
   re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), no operator API for outage
-  declarations (OPS-5), no gateway container health check, IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
+  declarations (OPS-5), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
   audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.

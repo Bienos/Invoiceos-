@@ -100,6 +100,12 @@ services:
       Gateway__ActiveCredentialKeyRef: local-r1
       Gateway__AllowedEnvironments__0: DEMO
     depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "dotnet", "InvoiceOS.KsefReadGateway.dll", "--healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   gateway-write:
     <<: *dotnet
@@ -115,6 +121,12 @@ services:
       Gateway__AllowedEnvironments__0: DEMO
       Gateway__ReleaseAllowsProductionSends: "false"
     depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "dotnet", "InvoiceOS.KsefWriteGateway.dll", "--healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   worker:
     <<: *dotnet

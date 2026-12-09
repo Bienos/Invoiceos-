@@ -225,6 +225,10 @@ run "worker_liveness_and_job_backlog_are_monitored" {
     error_message = "The worker must have a heartbeat health check."
   }
   assert {
+    condition     = local.service_defs["gateway-read"].health_check[3] == "--healthcheck" && local.service_defs["gateway-write"].health_check[2] == "InvoiceOS.KsefWriteGateway.dll"
+    error_message = "Both gateways must have a container health check."
+  }
+  assert {
     condition     = local.platform_env["Logging__Console__FormatterName"] == "json"
     error_message = "API and worker must log one JSON object per line (metric filters depend on it)."
   }

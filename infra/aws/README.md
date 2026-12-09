@@ -170,9 +170,8 @@ stopped with `EssentialContainerExited` or `TaskFailedToStart` (crash / restart 
 Monitoring gaps (not faked):
 - Job backlog and worker liveness are covered (log metric filters on the worker's JSON `JobBacklog` line, alarms `job-backlog-age` and
   `job-dead`, worker heartbeat health check; see runbooks §6). Metrics are per deployment, not per kind or tenant.
-- The gateways have no container health check: the runtime image has no curl/wget and the gateways are not behind a load balancer.
-  A crashed gateway is restarted by ECS and reported by the task-stopped rule; a hung-but-running gateway is not detected. Follow-up: a
-  `--healthcheck` mode like the worker's, probing the local listener.
+- Gateways: container health check `dotnet InvoiceOS.Ksef*Gateway.dll --healthcheck` probes `/health/live` over loopback (the image
+  has no curl/wget). Liveness only: a database outage shows in `/health/ready` and must not replace the task.
 - If an external SNS topic is supplied, its policy must allow `cloudwatch.amazonaws.com`, `events.amazonaws.com` and
   `budgets.amazonaws.com` to publish (and its CMK to be used by them).
 - The budget filters on the `Stack` tag, which must be activated as a cost-allocation tag in the payer account

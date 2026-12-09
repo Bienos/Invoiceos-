@@ -156,6 +156,8 @@ locals {
       repo    = "gateway-read"
       command = null
       port    = 8080
+      # Loopback probe of /health/live (liveness only; a DB outage must not replace the task).
+      health_check = ["CMD", "dotnet", "InvoiceOS.KsefReadGateway.dll", "--healthcheck"]
       environment = merge(local.ksef_read_envs, {
         ASPNETCORE_ENVIRONMENT          = var.aspnetcore_environment
         Gateway__ActiveCredentialKeyRef = var.gateway_read_credential_key_ref
@@ -181,6 +183,8 @@ locals {
       repo    = "gateway-write"
       command = null
       port    = 8080
+      # Loopback probe of /health/live (liveness only; a DB outage must not replace the task).
+      health_check = ["CMD", "dotnet", "InvoiceOS.KsefWriteGateway.dll", "--healthcheck"]
       environment = merge(local.ksef_write_envs, {
         ASPNETCORE_ENVIRONMENT          = var.aspnetcore_environment
         Gateway__ActiveCredentialKeyRef = var.gateway_write_credential_key_ref
