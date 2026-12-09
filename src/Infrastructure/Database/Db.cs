@@ -119,6 +119,8 @@ public sealed class Db : IAsyncDisposable
 {
     private readonly NpgsqlDataSource _dataSource;
     public DbRole Role { get; }
+    internal const int DefaultClientCommandTimeoutSeconds = 30;
+    internal const int WorkerClientCommandTimeoutSeconds = 330;
 
     public Db(string connectionString, DbRole role)
     {
@@ -126,6 +128,11 @@ public sealed class Db : IAsyncDisposable
         DapperSetup.Ensure();
         var b = new NpgsqlDataSourceBuilder(connectionString);
         b.ConnectionStringBuilder.ApplicationName ??= $"invoiceos-{role.ToString().ToLowerInvariant()}";
+        // The server-side statement_timeout of each runtime role is authoritative (0007: app 30 s, worker 300 s). The client
+        // default of 30 s would cut worker batches (large reconciliation merges) off long before the server limit, so the
+        // worker's client timeout sits just above its server limit unless the connection string sets one explicitly.
+        if (role == DbRole.Worker && b.ConnectionStringBuilder.CommandTimeout == DefaultClientCommandTimeoutSeconds)
+            b.ConnectionStringBuilder.CommandTimeout = WorkerClientCommandTimeoutSeconds;
         _dataSource = b.Build();
         Role = role;
     }
