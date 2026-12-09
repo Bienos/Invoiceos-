@@ -242,7 +242,15 @@ public sealed class ReconRunProcessor(TimeProvider time)
         // Findings of this period that no longer occur: obsolete when still active (closed ones keep their history unchanged).
         var obsolete = existing.Values.Where(e => !seen.Contains(e.IssueKey) && ReviewStatuses.IsActive(e.ReviewStatus)).Select(e => e.Id).ToArray();
 
+        var insertChunks = 0;
         foreach (var chunk in inserts.Chunk(MergeBatchSize))
+        {
+            if (insertChunks++ == 1)
+            {
+                // Large merge: refresh statistics now that this company has rows, so the foreign-key checks of the following
+                // chunks and of finding_events use the primary key (see migration 0020).
+                await s.ExecuteAsync("ANALYZE app.findings");
+            }
             await s.ExecuteAsync("""
                 INSERT INTO app.findings (tenant_id, company_id, id, issue_key, module, code, severity, match_status, comparison_status, posting_status, coverage_status,
                   review_status, reason_code, period_from, period_to, evidence_hash, evidence, ksef_record_ids, erp_record_ids, amount_delta, currency,
@@ -273,6 +281,7 @@ public sealed class ReconRunProcessor(TimeProvider time)
                 deltas = chunk.Select(i => i.Delta).ToArray(),
                 curs = chunk.Select(i => i.Cur).ToArray(),
             });
+        }
 
         foreach (var chunk in updates.Chunk(MergeBatchSize))
             await s.ExecuteAsync("""
