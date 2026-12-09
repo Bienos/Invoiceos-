@@ -270,12 +270,17 @@ public sealed class WebhookService(Db db)
 
     private async Task<Outcome> Finish(PaymentEvent ev, string outcome, CancellationToken ct, string? reason = null)
     {
-        await db.RunSystemAsync((c, tx) => MarkProcessedAsync(c, tx, ev, outcome, ct), ct);
+        await db.RunSystemAsync(async (c, tx) => { await MarkProcessedAsync(c, tx, ev, outcome, ct); return 0; }, ct);
         return new Outcome(outcome, reason);
     }
 
-    private static Task<int> MarkProcessedAsync(NpgsqlConnection c, NpgsqlTransaction tx, PaymentEvent ev, string outcome, CancellationToken ct) =>
-        c.ExecuteAsync(new CommandDefinition(
+    private static async Task MarkProcessedAsync(NpgsqlConnection c, NpgsqlTransaction tx, PaymentEvent ev, string outcome, CancellationToken ct)
+    {
+        var n = await c.ExecuteAsync(new CommandDefinition(
             "UPDATE app.payment_webhook_events SET processed_at = now(), outcome = @outcome, claimed_until = NULL WHERE provider = @Provider AND event_id = @EventId",
             new { outcome, ev.Provider, ev.EventId }, tx, cancellationToken: ct));
+        // The inbox row is visible only to the system context and to the event's own tenant (RLS). Not finding it means the
+        // stored row belongs to a different tenant than the payload names: fail closed so the subscription change rolls back.
+        if (n != 1) throw new InvalidOperationException("Webhook inbox row not found in the event's tenant scope.");
+    }
 }

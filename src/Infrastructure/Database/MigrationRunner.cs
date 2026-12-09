@@ -10,7 +10,7 @@ public sealed record AppliedMigration(string Version, string Name, string Sha256
 /// <summary>
 /// Forward-only SQL migrations embedded in the assembly, applied as invoiceos_owner, each in its own transaction, under a
 /// session advisory lock. Applied migrations are checksummed; a changed file fails the run (never silently re-applied).
-/// Rollback policy: write a new forward migration (see docs/runbooks/MIGRATIONS.md).
+/// Rollback policy: write a new forward migration (see docs/operations/runbooks.md).
 /// </summary>
 public static class MigrationRunner
 {
