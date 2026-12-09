@@ -148,6 +148,8 @@ XXE/DTD/billion-laughs, size caps, ZIP bomb/traversal/entry count, CSV formula n
 
 ## 4. Findings and gaps raised by this model
 
+Status after follow-up work (2026-12-09; each fix has a test): **G-1 fixed** (`AwsKmsMasterKeyProvider`, `ProductionGuards` enforced by API and worker; `AwsKmsMasterKeyProviderTests`, `ProductionGuardsTests`). **G-3 partly addressed** (`infra/aws` Terraform, validated and tested with `terraform test`, never applied; remaining items in `infra/aws/README.md`). **F-1 fixed** (claim with expiry + processed mark in the business transaction, migration 0018, `WebhookInboxTests`). **F-5 fixed** (Production refuses an absence-proof delay under 30 minutes). **F-7 fixed** (`/health/ready` returns only `{status}`). **F-9 fixed** (references corrected; `docs/security/THREAT_MODEL.md` redirect kept because applied migrations are immutable). **F-11 (new) fixed:** the webhook inbox policy was `USING (true)`, so any tenant session could read every office's billing event ids; migration 0019 limits it to the system context and the event's own tenant, with FORCE RLS. G-2, G-4, F-6, F-8 and F-10 remain open.
+
 | Id | Severity (proposed) | Finding | Where |
 |---|---|---|---|
 | G-1 | High (release blocker for hosted prod) | No KMS-backed `IMasterKeyProvider`. The worker has no production-grade check. | `src/Infrastructure/DependencyInjection.cs`, `src/Worker/Program.cs` |
