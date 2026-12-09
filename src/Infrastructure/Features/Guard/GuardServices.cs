@@ -412,8 +412,8 @@ public sealed class FindingService
               AND (@code::text IS NULL OR f.code = @code)
               AND (NOT @mine OR f.assigned_to = @me)
               AND (NOT @unassigned OR f.assigned_to IS NULL)
-              AND (@curId::uuid IS NULL OR (CASE f.severity WHEN 'High' THEN 4 WHEN 'Medium' THEN 3 WHEN 'Low' THEN 2 ELSE 1 END, f.updated_at, f.id) < (@curRank, @curAt, @curId))
-            ORDER BY CASE f.severity WHEN 'High' THEN 4 WHEN 'Medium' THEN 3 WHEN 'Low' THEN 2 ELSE 1 END DESC, f.updated_at DESC, f.id DESC
+              AND (@curId::uuid IS NULL OR (f.severity_rank, f.updated_at, f.id) < (@curRank::smallint, @curAt, @curId))
+            ORDER BY f.severity_rank DESC, f.updated_at DESC, f.id DESC
             LIMIT @limit
             """, new
         {

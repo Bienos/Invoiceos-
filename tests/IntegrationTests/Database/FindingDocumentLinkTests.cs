@@ -48,7 +48,7 @@ public class FindingDocumentLinkTests(PostgresFixture db)
         Assert.Equal(2, counts[a]);
         Assert.Equal(1, counts[b]);
         var detail = await db.App.RunAsync(ctx, s => svc.GetAsync(s, c, a), ct);
-        Assert.Equal([f1, f2], detail.Findings.Select(f => f.Id).Order());
+        Assert.Equal(new[] { f1, f2 }.Order(), detail.Findings.Select(f => f.Id).Order());
         Assert.Equal(2, detail.Summary.OpenFindings);
 
         // Changing record ids re-derives the links; resolving a finding removes it from the open count but keeps it related.

@@ -44,6 +44,8 @@ public sealed class DocumentService(ObjectStorage storage)
         Guid? curId = cur is { Length: 2 } ? Guid.Parse(cur[1]) : null;
         var search = string.IsNullOrWhiteSpace(q.Search) ? null : q.Search.Trim();
         if (search is { Length: > 100 }) search = search[..100];
+        // Search is a case-insensitive prefix match on invoice number and a prefix match on KSeF number / NIPs, written with leakproof
+        // operators so the prefix indexes stay usable under RLS (see migration 0017). % and _ are ordinary characters.
         var rows = (await s.QueryAsync<DocumentListItem>("""
             SELECT d.id, d.source, d.ksef_number, d.invoice_number, d.document_type, d.direction, d.issuer_nip, d.issuer_name, d.buyer_nip, d.buyer_name,
                    d.issue_date, d.currency, d.gross_total, d.gross_status, d.posting_state, d.out_of_ksef_scope, d.is_demo, d.ingested_at,
@@ -57,7 +59,11 @@ public sealed class DocumentService(ObjectStorage storage)
               AND (@direction::text IS NULL OR d.direction = @direction)
               AND (@from::date IS NULL OR d.issue_date >= @from)
               AND (@to::date IS NULL OR d.issue_date <= @to)
-              AND (@search::text IS NULL OR lower(d.invoice_number) LIKE lower(@search) || '%' OR d.ksef_number LIKE upper(@search) || '%' OR d.issuer_nip LIKE @search || '%' OR d.buyer_nip LIKE @search || '%')
+              AND (@search::text IS NULL
+                   OR (d.invoice_number_lc ~>=~ lower(@search) AND (app.prefix_upper(lower(@search)) IS NULL OR d.invoice_number_lc ~<~ app.prefix_upper(lower(@search))))
+                   OR (d.ksef_number ~>=~ upper(@search) AND (app.prefix_upper(upper(@search)) IS NULL OR d.ksef_number ~<~ app.prefix_upper(upper(@search))))
+                   OR (d.issuer_nip ~>=~ @search AND (app.prefix_upper(@search) IS NULL OR d.issuer_nip ~<~ app.prefix_upper(@search)))
+                   OR (d.buyer_nip ~>=~ @search AND (app.prefix_upper(@search) IS NULL OR d.buyer_nip ~<~ app.prefix_upper(@search))))
               AND (@curId::uuid IS NULL
                    OR (@curNull AND d.issue_date IS NULL AND d.id < @curId)
                    OR (NOT @curNull AND (d.issue_date < @curDate OR d.issue_date IS NULL OR (d.issue_date = @curDate AND d.id < @curId))))
