@@ -211,5 +211,5 @@ VALUES ('OfflineUnavailability', DATE 'YYYY-MM-DD', NULL, false, 'https://… (M
 | OPS-3 | No master-key rotation or re-wrap tooling. Local provider is single-key. |
 | OPS-4 | Tenant data-key rotation is not implemented. |
 | OPS-5 | No operator API for outage declarations. Raw SQL as owner is required. |
-| OPS-6 | No job-table cleanup. Finished jobs grow without bound (privacy R-5). |
+| OPS-6 | Partly fixed (migration 0023): the worker scheduler hourly purges finished jobs of re-runnable kinds older than `Platform:JobRetentionDays` (default 30, minimum 7) and erases blobs of expired exports. Rows of financial-write kinds (`ksef.submit`, `ksef.reconcile_submission`, `rules.apply`, `billing.recurring`) and of unlisted kinds are kept as duplicate-issue protection until a legal retention period is set. |
 | OPS-7 | PITR, snapshot, blob-versioning and backup-account settings exist only as requirements (no IaC). |

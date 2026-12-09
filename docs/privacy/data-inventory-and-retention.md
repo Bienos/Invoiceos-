@@ -91,8 +91,8 @@ Outside the database:
 | R-1 | `offices.offboarding_requested_at` and `offices.retention_until` are unused. |
 | R-2 | No retention or deletion procedure for immutable tables, although the triggers reference one ("deletion only via retention procedure"). |
 | R-3 | No crypto-shredding: nothing sets `tenant_keys.status = 'DESTROYED'`, and the wrapped key is not removed. |
-| R-4 | Expired exports keep their encrypted object in storage. `IBlobStore` has no delete. |
-| R-5 | `jobs` rows are never cleaned up. |
+| R-4 | **Fixed (migration 0023):** the worker deletes the blob of an expired, unheld export and records it in `app.object_erasures`; the immutable `objects` row (hash) stays as evidence (`RetentionTests`). |
+| R-5 | **Partly fixed (migration 0023):** finished jobs of re-runnable kinds are purged after `Platform:JobRetentionDays` (default 30, a proposal requiring legal review); financial-write job rows are kept (`RetentionTests`). |
 | R-6 | `bank_statements.account_iban_sha256` is an unsalted SHA-256 of an IBAN, which is reversible by enumeration. Treat it as personal data. |
 | R-7 | No procedure to re-apply erasures after a backup restore. |
 | R-8 | No subject-access tooling for staff users. |

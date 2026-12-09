@@ -29,7 +29,12 @@ public sealed class PlatformOptions
     public string? DemoPaymentSecret { get; set; }
     /// <summary>Minutes after a send attempt before a conclusive KSeF miss proves absence (see SubmissionPolicy).</summary>
     public int AbsenceProofMinutes { get; set; } = 60;
+    /// <summary>Days after which finished jobs of re-runnable kinds are purged (proposal, requires legal review; minimum 7).</summary>
+    public int JobRetentionDays { get; set; } = 30;
 }
+
+/// <summary>Retention maintenance settings for the worker scheduler.</summary>
+public sealed record RetentionPolicy(int JobRetentionDays, int BatchSize = 500);
 
 public static class DependencyInjection
 {
@@ -116,6 +121,7 @@ public static class DependencyInjection
         services.AddSingleton<TodayService>();
         services.AddSingleton<Jobs.JobClient>();
         services.AddSingleton<Jobs.JobRunner>();
+        services.AddSingleton(new RetentionPolicy(Math.Max(7, platform.JobRetentionDays)));
         services.AddSingleton<Jobs.JobScheduler>();
         return services;
     }

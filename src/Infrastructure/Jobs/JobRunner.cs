@@ -222,9 +222,29 @@ public sealed class JobRunner(
 }
 
 /// <summary>Periodic producers (cross-tenant, through SECURITY DEFINER functions owned by the migration role).</summary>
-public sealed class JobScheduler(Db worker, TimeProvider time, ILogger<JobScheduler> log)
+public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs, RetentionPolicy retention, ILogger<JobScheduler> log)
 {
     private DateTimeOffset _lastRecurring = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastRetention = DateTimeOffset.MinValue;
+
+    /// <summary>Purges old finished jobs of re-runnable kinds and erases blobs of expired exports (privacy R-4/R-5).
+    /// The blob is deleted before the erasure is recorded: a crash in between only repeats an idempotent delete.</summary>
+    public async Task<(int Jobs, int Blobs)> RunRetentionAsync(CancellationToken ct)
+    {
+        await using var conn = await worker.DataSource.OpenConnectionAsync(ct);
+        var jobs = await conn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT app.purge_finished_jobs(@d, @n)",
+            new { d = retention.JobRetentionDays, n = retention.BatchSize }, cancellationToken: ct));
+        var pending = (await conn.QueryAsync<(Guid TenantId, Guid CompanyId, Guid ObjectId, string StorageKey)>(new CommandDefinition(
+            "SELECT tenant_id, company_id, object_id, storage_key FROM app.expired_export_objects(@n)", new { n = retention.BatchSize }, cancellationToken: ct))).ToList();
+        var erased = 0;
+        foreach (var o in pending)
+        {
+            await blobs.DeleteAsync(o.StorageKey, ct);
+            if (await conn.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT app.record_export_erasure(@TenantId, @CompanyId, @ObjectId)",
+                    new { o.TenantId, o.CompanyId, o.ObjectId }, cancellationToken: ct))) erased++;
+        }
+        return (jobs, erased);
+    }
 
     public async Task TickAsync(CancellationToken ct)
     {
@@ -240,6 +260,12 @@ public sealed class JobScheduler(Db worker, TimeProvider time, ILogger<JobSchedu
             _lastRecurring = now;
         }
         var expired = await conn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT app.expire_data_exports()", cancellationToken: ct));
+        if (now - _lastRetention > TimeSpan.FromHours(1))
+        {
+            var (jobs, erased) = await RunRetentionAsync(ct);
+            _lastRetention = now;
+            if (jobs + erased > 0) log.LogInformation("Retention purged jobs={Jobs}; erased export blobs={Blobs}", jobs, erased);
+        }
         if (sync + recurringJobs + expired > 0) log.LogInformation("Scheduler enqueued sync={Sync} recurring={Recurring}; expired exports={Expired}", sync, recurringJobs, expired);
     }
 }
