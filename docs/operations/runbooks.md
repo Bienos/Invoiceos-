@@ -1,0 +1,215 @@
+# Operations runbooks: InvoiceOS Drop One
+
+Status: draft (2026-12-09). These procedures were derived from the code. Where a procedure was **actually executed**, it links to the
+drill record. Everything else is marked *not drilled*. The AWS reference infrastructure is not in the repository (no IaC), so platform
+steps (RDS snapshots, PITR, S3 versioning) are written as **requirements**, not as tested commands.
+
+Conventions: `$ADMIN_URL` = a superuser or BYPASSRLS identity (AWS: the RDS master user from the secret manager, used only by
+operators/pipeline). `$OWNER_URL` = `invoiceos_owner`. Never paste secrets into tickets or chat.
+
+## 1. Roles and identities you need
+
+| Identity | Can | Must not be used for |
+|---|---|---|
+| admin (superuser / RDS master) | bootstrap roles, `pg_dump`, `pg_restore`, emergency fixes | runtime |
+| `invoiceos_owner` | migrations (DDL), owner-policy fixes on `jobs`, `outage_declarations` | `pg_dump` (fails, see §2.1), runtime |
+| `invoiceos_app` / `invoiceos_worker` / `invoiceos_gw_*` | runtime only | operator SQL |
+
+## 2. Backup and restore
+
+### 2.1 Logical backup (verified in drill)
+Drilled on 2026-12-09 against PostgreSQL 17.12 (`postgres:17-alpine`, pinned digest from `infra/local/compose.yaml`), with a synthetic
+dataset: docs/operations/drills/2026-12-restore-drill.md.
+
+```bash
+pg_dump  --dbname "$ADMIN_URL" -Fc -f invoiceos-$(date -u +%Y%m%dT%H%MZ).dump     # custom format, includes RLS policies, triggers, grants
+sha256sum invoiceos-*.dump > invoiceos.dump.sha256                                # store next to the dump
+```
+Rules learned in the drill:
+- **Dump with a superuser/BYPASSRLS identity.** As `invoiceos_owner`, `pg_dump` fails with `query would be affected by row-level
+  security policy for table "ai_suggestions"`. Worse: with `--enable-row-security` the owner dump **silently omits all rows** of
+  FORCE-RLS tables without an owner policy (drill: 0 of 250 document rows). Never use `--enable-row-security` for backups.
+- `pg_dump` does not include roles. Back up globals separately **without passwords**:
+  `pg_dumpall --dbname "$ADMIN_URL" --globals-only --no-role-passwords > globals.sql`. After a full-cluster loss, re-run
+  `InvoiceOS.Migrator bootstrap-roles` with passwords from the secret manager. This also restores the role-level `statement_timeout`
+  settings.
+- Use `pg_restore --create` so the database-level ACLs (`REVOKE ALL … FROM PUBLIC`, `GRANT CONNECT …`) are restored. The drill showed
+  the ACLs identical after restore.
+
+### 2.2 Restore (verified in drill)
+```bash
+# 1. Stop API, worker and gateways (no writes during restore). 2. Keep the damaged DB for forensics if needed (rename instead of drop).
+psql "$ADMIN_URL_postgres" -c 'ALTER DATABASE invoiceos RENAME TO invoiceos_damaged_<ts>'   # or DROP DATABASE … WITH (FORCE) after evidence is secured
+pg_restore --dbname "$ADMIN_URL_postgres" --create --exit-on-error invoiceos-<ts>.dump
+# 3. Verify (below), 4. run migrations (must report "0 applied" for a dump from the same release), 5. start gateways, API, then worker.
+```
+Post-restore verification (drill scripts: `verify_admin.sql`, `verify_app.sql` in the drill record):
+1. Row counts per table equal the pre-backup counts, plus a content fingerprint (md5 over ordered document ids, amounts and hashes).
+2. As `invoiceos_app` **without** context, `SELECT count(*)` on `app.documents`, `app.companies`, `app.audit_log`, `app.offices` and
+   `app.jobs` returns 0.
+3. `SELECT app.audit_verify('<tenant>')` returns NULL for every tenant (run with that tenant's context and `app.office_scope='on'`),
+   or use the API `POST /api/o/{id}/audit/verify`. The audit head (`app.audit_heads.last_hash`) is unchanged.
+4. `InvoiceOS.Migrator migrate` prints `Migrations: 0 applied, N already present.`
+5. `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname LIKE 'invoiceos_%'`: runtime roles are `f,f`.
+
+### 2.3 Object storage (blobs): *not drilled*
+- The DB stores only metadata (`app.objects.storage_key`, `sha256`, `key_id`). The ciphertext lives in the blob store
+  (`FileSystemBlobStore` locally; an S3 adapter **does not exist yet**, gap G-2).
+- A DB restore to time T needs blobs **at least as new as T**. Blobs are write-once (`PutAsync`; no delete in `IBlobStore`), so a
+  blob backup taken **after** the DB backup is consistent. Requirement for AWS: S3 versioning plus Object Lock or a separate backup
+  account, and a restore order of **blobs first, then DB**.
+- Post-restore blob check (to implement as a tool, gap OPS-1): for a sample of `app.objects`, decrypt through the API download
+  endpoint and compare the SHA-256 with `objects.sha256`.
+- Tenant keys are in the DB (`app.tenant_keys`, wrapped). **The master key must be available**: restoring the DB without the master key
+  that wrapped those keys makes every blob unreadable. Back up the master key reference, not the key. In KMS, the key must never be
+  scheduled for deletion while backups that depend on it exist.
+
+### 2.4 Point-in-time restore (PITR): *not drilled; platform requirement*
+- AWS requirement (to be codified in IaC): RDS automated backups with a PITR window `[proposal: 35 days; requires privacy review against
+  erasure obligations]`, plus manual snapshots before every migration.
+- Procedure: restore to a **new** instance at `T_incident − ε`. Verify it with §2.2 steps 1–5 on the new instance. Switch connection
+  strings (the secret manager entries for each role). Keep the old instance read-only for forensics.
+- KSeF caveat: after a PITR, invoices sent to KSeF after T exist in KSeF but not in the DB. Run a KSeF sync for affected companies, and
+  treat any invoice in `Approved`/`Queued` with a matching KSeF document as **already issued**. Never resend without reconciliation
+  (incident-response §4).
+- Erasure caveat: re-apply deletions recorded after T (gap R-7, no tooling).
+
+### 2.5 Schedule (proposal)
+| What | Frequency | Retention | Verified by |
+|---|---|---|---|
+| RDS automated backup + PITR | continuous | `[35 d]` | quarterly restore drill |
+| Logical `pg_dump -Fc` to the backup account | daily | `[N]` | monthly restore of the latest dump into a scratch instance, using §2.2 checks |
+| Blob store | versioning + replication | ≥ DB backups | quarterly sample-decrypt check |
+| Globals (`--no-role-passwords`) | on change | as DB | — |
+
+## 3. Migrations: forward-only, checksummed; rollback = roll forward or restore
+
+Code facts (`src/Infrastructure/Database/MigrationRunner.cs`):
+- Migrations are embedded SQL (`src/Infrastructure/Database/Migrations/NNNN_name.sql`), applied in version order as `invoiceos_owner`,
+  **each in its own transaction**, under a session advisory lock (`0x1A01CE05`). Each is recorded in
+  `invoiceos_meta.schema_migrations(version, name, sha256, applied_at)`.
+- A changed, already-applied file fails the run (`checksum mismatch … Write a new migration instead.`) **before** anything is applied.
+- There are **no down migrations**.
+
+Drill results (docs/operations/drills/2026-12-restore-drill.md §5):
+- A failing migration (DDL + data + `RAISE`) left **no trace**: `schema_migrations` unchanged and the schema-only dump hash identical.
+  No advisory lock was left behind.
+- An edited applied migration was refused, with state unchanged.
+- In a run of `0017` (valid) then `0018` (failing), `0017` **stayed applied** and `0018` was rolled back. Partial progress happens at
+  migration granularity.
+
+Procedure for a release that contains migrations:
+1. Before deploy: take a manual snapshot (or `pg_dump -Fc`, §2.1) and record its id in the release ticket.
+2. Run `InvoiceOS.Migrator migrate` as a one-shot task **before** rolling out the new API/worker/gateway images.
+3. Migrations must be **backward compatible with the previous application version** (expand/contract). Add columns as nullable or with
+   defaults; never drop or rename in the same release that stops using them. This is what allows step 5a.
+4. If `migrate` fails: the failing migration rolled back, and earlier ones in the same run are committed. Fix by adding a **new**
+   migration. Never edit an applied file or delete rows from `schema_migrations`.
+5. If the new release misbehaves after migrating:
+   a. **Roll back the application images** (allowed by rule 3) and keep the schema, or
+   b. **Roll forward** with a corrective migration, or
+   c. as a last resort, **restore** the pre-deploy snapshot (§2.2/§2.4). This loses writes made since, so the KSeF caveat in §2.4
+      applies.
+6. A checksum mismatch in production means someone changed a migration file after release. Stop and investigate. Do not "fix" the
+   recorded checksum.
+
+## 4. Membership revocation (verified by tests, not drilled operationally)
+- API: `DELETE /api/o/{officeId}/members/{userId}` (needs `OfficeMembersManage`; you cannot revoke yourself; the last Owner cannot be
+  revoked; only an Owner may revoke an Owner). `OfficeService.RevokeMemberAsync`.
+- Effects in one transaction: membership `REVOKED`, all company grants revoked (`app.membership_revoke_cascade`), audit
+  `membership.revoked`. Next request from that user for that office → 404. Jobs they requested fail at commit with `REQUESTER_REVOKED`.
+  Tests: `TenantIsolationTests.Grants_respect_role_ceiling_and_membership_revocation_cascades_immediately`,
+  `JobsTests.Kill_switch_requester_revocation_and_connection_epoch_stop_jobs`.
+- Re-admission only through a new invitation (`accept_invitation`, bound to the verified e-mail since `0011`).
+- Additionally disable the user at the IdP when the person leaves the office entirely. Sessions are not server-revocable (IR-2).
+
+## 5. Key rotation
+
+### 5.1 Data Protection keys (cookies, antiforgery), table `app.dataprotection_keys`
+- Generation and rotation are automatic: ASP.NET Core's key manager creates a new key before expiry (default lifetime 90 days). Each
+  key's XML is envelope-encrypted with the master key (`MasterKeyXmlEncryptor`) and appended (the API role may only SELECT/INSERT).
+  All API instances share the ring (test `ApiHostingTests.Session_and_antiforgery_survive_across_api_instances_with_encrypted_key_ring`).
+- **Emergency revocation (forces global logout):** there is no API or CLI for it (gap OPS-2). The procedure, *not drilled*: run a
+  one-off maintenance command using `IKeyManager.RevokeAllKeys(DateTimeOffset.UtcNow, reason)` against the same DB and master key. That
+  appends revocation XML through the repository. Then restart the API instances. Do **not** delete rows: deleting the active key makes
+  existing cookies undecryptable, which has the same user effect but leaves no record.
+
+### 5.2 Platform master key (wraps tenant data keys and Data Protection keys)
+- Today only `LocalMasterKeyProvider` exists (`Platform:LocalMasterKey`, `Platform:LocalMasterKeyRef`). It accepts **only its own key
+  reference** on unwrap, so a new key reference makes every existing wrapped key unreadable.
+- **Rotation is not supported by the code** (gap OPS-3). Until it is:
+  - Never change `Platform__LocalMasterKey` or `Platform__LocalMasterKeyRef` on an existing environment.
+  - Required implementation (for the KMS provider): a provider that can unwrap under old references, plus a re-wrap job that rewrites
+    `app.tenant_keys.wrapped_key, master_key_ref` (owner policy `tenant_keys_owner` permits the owner role) and re-encrypts
+    `app.dataprotection_keys` rows (insert re-wrapped copies; the table is append-only for the app role).
+- AWS KMS automatic rotation of a symmetric key keeps old key material for decrypt. With a KMS provider, routine annual rotation would
+  need no re-wrap. That provider does not exist (gap G-1).
+
+### 5.3 Tenant data keys (`app.tenant_keys`)
+Schema supports `ACTIVE`/`DECRYPT_ONLY`/`DESTROYED` with one ACTIVE per tenant. **No code rotates them** (gap OPS-4). New objects
+always use the single ACTIVE key.
+
+### 5.4 Gateway sealing keys and HMAC secrets
+- Sealing: add the new key to `Gateway__CredentialKeys__<ref>`, set `Gateway__ActiveCredentialKeyRef=<ref>`, and keep old refs listed.
+  Old ciphertext stays readable (test `GatewayCoreTests.Rotation_keeps_old_ciphertext_readable_and_unknown_keys_fail`). **No re-seal
+  job exists**, so an old key can only be removed after every credential sealed with it was replaced or revoked. Check first:
+  `SELECT key_ref, count(*) FROM app.connection_secrets GROUP BY 1` (admin).
+- HMAC secrets (`Gateway__HmacSecret` / `Gateways__ReadSecret|WriteSecret`): only one secret is accepted at a time, so rotation needs a
+  brief coordinated restart of the gateway and its callers. Calls in between fail with 401 (`GATEWAY_AUTH_FAILED`) and are retried by
+  jobs. A send in flight during the switch becomes `SubmittedUnknown` → reconciled. *Not drilled.*
+
+### 5.5 Database role passwords
+`InvoiceOS.Migrator bootstrap-roles` with new `Bootstrap__Passwords__*` (it `ALTER`s existing roles), then roll each process's connection
+string. Old connections keep working until they reconnect.
+
+## 6. Stuck jobs and leases
+
+Facts: `app.claim_jobs` requeues `RUNNING` jobs whose lease expired, or dead-letters them when `attempts >= max_attempts`. Heartbeats
+extend leases. A worker that lost its lease cannot commit (`JOB_FENCE_LOST`). Deferrals are capped at 1000 → `DEAD`
+(`DEFERRAL_LIMIT`).
+
+Diagnosis (admin or owner; `app.jobs` RLS is not forced, so the owner sees all rows):
+```sql
+SELECT status, kind, count(*), min(created_at) AS oldest FROM app.jobs WHERE status IN ('QUEUED','RUNNING','DEAD') GROUP BY 1,2;  -- = app.job_stats()
+SELECT id, tenant_id, company_id, kind, attempts, max_attempts, deferrals, lease_owner, lease_expires_at, last_error_code
+FROM app.jobs WHERE status = 'RUNNING' AND lease_expires_at < now() - interval '5 minutes';  -- should be empty while a worker is up
+SELECT kind, last_error_code, count(*) FROM app.jobs WHERE status IN ('DEAD','FAILED') AND finished_at > now() - interval '1 day' GROUP BY 1,2;
+```
+- Expired leases are reclaimed automatically on the next claim round. If they are not, check that a worker is running and its DB
+  connectivity (`Worker round failed: … backing off` in logs).
+- Queued jobs not claimed: check the office/company kill switch, `archived_at`, `job_kind_limits.max_per_company` with a RUNNING job of
+  the same kind, and `run_after` in the future.
+- Requeue a DEAD job (owner, four-eyes):
+  `UPDATE app.jobs SET status='QUEUED', attempts=0, run_after=now(), last_error_code='MANUAL_REQUEUE', finished_at=NULL WHERE id='<id>' AND status='DEAD';`
+  **Never requeue `ksef.submit`**. Its correct continuation is reconciliation (incident-response §4). `SubmissionProcessor.SubmitAsync`
+  also refuses to create a second open attempt.
+- Never edit `fencing_token` or `lease_*` by hand on a RUNNING job.
+
+## 7. KSeF outage declaration
+- Offline issuance modes require a row in `app.outage_declarations` (mode `OfflineUnavailability|Emergency`, dates, `total_failure`,
+  `official_reference` 3–500 chars, environment, `entered_by`). Runtime roles can only SELECT. **Entry is an operator action as
+  `invoiceos_owner`** (no API; gap OPS-5).
+- Preconditions: an **official** MF announcement exists (MF/KSeF status page or BIP). Record its exact URL/reference. Do not declare on
+  the basis of our own errors or timeouts: those are handled by retries and reconciliation.
+```sql
+-- as invoiceos_owner, four-eyes; official_reference must be the MF source (URL + publication timestamp)
+INSERT INTO app.outage_declarations (mode, start_date, end_date, total_failure, official_reference, environment, entered_by)
+VALUES ('OfflineUnavailability', DATE 'YYYY-MM-DD', NULL, false, 'https://… (MF announcement, published …)', 'PROD', 'operator:<name>');
+```
+- Deadlines are computed by domain code (`UT:Common/CommonTests.Offline_deadlines_follow_mf_documented_example`,
+  `…Emergency_mode_resets_on_new_announcement_and_total_failure_lifts_obligation`). Verify current MF rules before use. Do not rely on
+  this runbook for legal deadlines.
+- Close the declaration (`end_date`) when MF announces the end. Offline-issued invoices (`OfflineIssued`) are then submitted through the
+  normal fenced path.
+- Communication: incident-response §7.3.
+
+## 8. Gap register (operations)
+| Id | Gap |
+|---|---|
+| OPS-1 | No blob/DB consistency check tool after restore. |
+| OPS-2 | No CLI/API for Data Protection key revocation. |
+| OPS-3 | No master-key rotation or re-wrap tooling. Local provider is single-key. |
+| OPS-4 | Tenant data-key rotation is not implemented. |
+| OPS-5 | No operator API for outage declarations. Raw SQL as owner is required. |
+| OPS-6 | No job-table cleanup. Finished jobs grow without bound (privacy R-5). |
+| OPS-7 | PITR, snapshot, blob-versioning and backup-account settings exist only as requirements (no IaC). |
