@@ -97,6 +97,9 @@ public sealed class ReconService(SubscriptionService subscriptions)
 /// </summary>
 public sealed class ReconRunProcessor(TimeProvider time)
 {
+    /// <summary>Rows per INSERT/UPDATE statement when merging findings: bounds parameter size and memory on large runs (same transaction).</summary>
+    private const int MergeBatchSize = 5000;
+
     private sealed record ExistingFinding(Guid Id, string IssueKey, string EvidenceHash, string ReviewStatus, Guid? ResolvedBy, string? ResolutionCode, string Code);
 
     public async Task<Guid?> RunAsync(DbSession s, ClaimedJob job)
@@ -175,7 +178,7 @@ public sealed class ReconRunProcessor(TimeProvider time)
     private static async Task<List<ReconRecord>> LoadAsync(DbSession s, string sql, object param, ReconSide side)
     {
         var list = new List<ReconRecord>();
-        foreach (var (id, json) in await s.QueryAsync<(Guid, string)>(sql, param))
+        await foreach (var (id, json) in s.QueryStreamAsync<(Guid, string)>(sql, param).WithCancellation(s.Ct))
         {
             var doc = DocumentWriter.Deserialize(json) ?? throw new InvalidOperationException("normalized document unreadable");
             list.Add(new ReconRecord(id.ToString(), side, doc));
@@ -239,7 +242,7 @@ public sealed class ReconRunProcessor(TimeProvider time)
         // Findings of this period that no longer occur: obsolete when still active (closed ones keep their history unchanged).
         var obsolete = existing.Values.Where(e => !seen.Contains(e.IssueKey) && ReviewStatuses.IsActive(e.ReviewStatus)).Select(e => e.Id).ToArray();
 
-        if (inserts.Count > 0)
+        foreach (var chunk in inserts.Chunk(MergeBatchSize))
             await s.ExecuteAsync("""
                 INSERT INTO app.findings (tenant_id, company_id, id, issue_key, module, code, severity, match_status, comparison_status, posting_status, coverage_status,
                   review_status, reason_code, period_from, period_to, evidence_hash, evidence, ksef_record_ids, erp_record_ids, amount_delta, currency,
@@ -253,25 +256,25 @@ public sealed class ReconRunProcessor(TimeProvider time)
                 """, new
             {
                 companyId, from, to, runId,
-                ids = inserts.Select(i => i.Id).ToArray(),
-                keys = inserts.Select(i => i.F.IssueKey).ToArray(),
-                codes = inserts.Select(i => i.F.CodeText).ToArray(),
-                sevs = inserts.Select(i => i.F.Severity.ToString()).ToArray(),
-                mss = inserts.Select(i => i.F.Match.ToString()).ToArray(),
-                css = inserts.Select(i => i.F.Comparison.ToString()).ToArray(),
-                pss = inserts.Select(i => i.F.Posting.ToString()).ToArray(),
-                covs = inserts.Select(i => i.F.Coverage.ToString()).ToArray(),
-                statuses = inserts.Select(i => i.Status).ToArray(),
-                reasons = inserts.Select(i => i.F.ReasonCode).ToArray(),
-                hashes = inserts.Select(i => i.F.EvidenceHash).ToArray(),
-                evs = inserts.Select(i => JsonSerializer.Serialize(i.F.Evidence)).ToArray(),
-                kidss = inserts.Select(i => JsonSerializer.Serialize(i.F.KsefRecordIds)).ToArray(),
-                eidss = inserts.Select(i => JsonSerializer.Serialize(i.F.ErpRecordIds)).ToArray(),
-                deltas = inserts.Select(i => i.Delta).ToArray(),
-                curs = inserts.Select(i => i.Cur).ToArray(),
+                ids = chunk.Select(i => i.Id).ToArray(),
+                keys = chunk.Select(i => i.F.IssueKey).ToArray(),
+                codes = chunk.Select(i => i.F.CodeText).ToArray(),
+                sevs = chunk.Select(i => i.F.Severity.ToString()).ToArray(),
+                mss = chunk.Select(i => i.F.Match.ToString()).ToArray(),
+                css = chunk.Select(i => i.F.Comparison.ToString()).ToArray(),
+                pss = chunk.Select(i => i.F.Posting.ToString()).ToArray(),
+                covs = chunk.Select(i => i.F.Coverage.ToString()).ToArray(),
+                statuses = chunk.Select(i => i.Status).ToArray(),
+                reasons = chunk.Select(i => i.F.ReasonCode).ToArray(),
+                hashes = chunk.Select(i => i.F.EvidenceHash).ToArray(),
+                evs = chunk.Select(i => JsonSerializer.Serialize(i.F.Evidence)).ToArray(),
+                kidss = chunk.Select(i => JsonSerializer.Serialize(i.F.KsefRecordIds)).ToArray(),
+                eidss = chunk.Select(i => JsonSerializer.Serialize(i.F.ErpRecordIds)).ToArray(),
+                deltas = chunk.Select(i => i.Delta).ToArray(),
+                curs = chunk.Select(i => i.Cur).ToArray(),
             });
 
-        if (updates.Count > 0)
+        foreach (var chunk in updates.Chunk(MergeBatchSize))
             await s.ExecuteAsync("""
                 UPDATE app.findings f SET
                   code = u.code, severity = u.sev, match_status = u.ms, comparison_status = u.cs, posting_status = u.ps, coverage_status = u.cov,
@@ -292,23 +295,23 @@ public sealed class ReconRunProcessor(TimeProvider time)
                 """, new
             {
                 companyId, from, to, runId,
-                ids = updates.Select(i => i.Id).ToArray(),
-                codes = updates.Select(i => i.F.CodeText).ToArray(),
-                sevs = updates.Select(i => i.F.Severity.ToString()).ToArray(),
-                mss = updates.Select(i => i.F.Match.ToString()).ToArray(),
-                css = updates.Select(i => i.F.Comparison.ToString()).ToArray(),
-                pss = updates.Select(i => i.F.Posting.ToString()).ToArray(),
-                covs = updates.Select(i => i.F.Coverage.ToString()).ToArray(),
-                statuses = updates.Select(i => i.Status).ToArray(),
-                resolves = updates.Select(i => i.Resolve).ToArray(),
-                resolutions = updates.Select(i => i.Resolution).ToArray(),
-                reasons = updates.Select(i => i.F.ReasonCode).ToArray(),
-                hashes = updates.Select(i => i.F.EvidenceHash).ToArray(),
-                evs = updates.Select(i => JsonSerializer.Serialize(i.F.Evidence)).ToArray(),
-                kidss = updates.Select(i => JsonSerializer.Serialize(i.F.KsefRecordIds)).ToArray(),
-                eidss = updates.Select(i => JsonSerializer.Serialize(i.F.ErpRecordIds)).ToArray(),
-                deltas = updates.Select(i => i.Delta).ToArray(),
-                curs = updates.Select(i => i.Cur).ToArray(),
+                ids = chunk.Select(i => i.Id).ToArray(),
+                codes = chunk.Select(i => i.F.CodeText).ToArray(),
+                sevs = chunk.Select(i => i.F.Severity.ToString()).ToArray(),
+                mss = chunk.Select(i => i.F.Match.ToString()).ToArray(),
+                css = chunk.Select(i => i.F.Comparison.ToString()).ToArray(),
+                pss = chunk.Select(i => i.F.Posting.ToString()).ToArray(),
+                covs = chunk.Select(i => i.F.Coverage.ToString()).ToArray(),
+                statuses = chunk.Select(i => i.Status).ToArray(),
+                resolves = chunk.Select(i => i.Resolve).ToArray(),
+                resolutions = chunk.Select(i => i.Resolution).ToArray(),
+                reasons = chunk.Select(i => i.F.ReasonCode).ToArray(),
+                hashes = chunk.Select(i => i.F.EvidenceHash).ToArray(),
+                evs = chunk.Select(i => JsonSerializer.Serialize(i.F.Evidence)).ToArray(),
+                kidss = chunk.Select(i => JsonSerializer.Serialize(i.F.KsefRecordIds)).ToArray(),
+                eidss = chunk.Select(i => JsonSerializer.Serialize(i.F.ErpRecordIds)).ToArray(),
+                deltas = chunk.Select(i => i.Delta).ToArray(),
+                curs = chunk.Select(i => i.Cur).ToArray(),
             });
 
         if (obsolete.Length > 0)
@@ -320,7 +323,7 @@ public sealed class ReconRunProcessor(TimeProvider time)
             events.AddRange(obsolete.Select(id => (id, "OBSOLETED", (string?)null, (string?)ReviewStatuses.Obsolete, (string?)"NOT_PRESENT_IN_RUN", (string?)null)));
         }
 
-        if (events.Count > 0)
+        foreach (var chunk in events.Chunk(MergeBatchSize))
             await s.ExecuteAsync("""
                 INSERT INTO app.finding_events (tenant_id, company_id, finding_id, kind, from_status, to_status, reason_code, evidence_hash, run_id)
                 SELECT app.tenant_id(), @companyId, u.fid, u.kind, u.fs, u.ts, u.reason, u.hash, @runId
@@ -328,12 +331,12 @@ public sealed class ReconRunProcessor(TimeProvider time)
                 """, new
             {
                 companyId, runId,
-                fids = events.Select(e => e.FindingId).ToArray(),
-                kinds = events.Select(e => e.Kind).ToArray(),
-                fss = events.Select(e => e.From).ToArray(),
-                tss = events.Select(e => e.To).ToArray(),
-                reasons = events.Select(e => e.Reason).ToArray(),
-                hashes = events.Select(e => e.Hash).ToArray(),
+                fids = chunk.Select(e => e.FindingId).ToArray(),
+                kinds = chunk.Select(e => e.Kind).ToArray(),
+                fss = chunk.Select(e => e.From).ToArray(),
+                tss = chunk.Select(e => e.To).ToArray(),
+                reasons = chunk.Select(e => e.Reason).ToArray(),
+                hashes = chunk.Select(e => e.Hash).ToArray(),
             });
     }
 

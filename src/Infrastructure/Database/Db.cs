@@ -198,6 +198,8 @@ public sealed class DbSession
     private CommandDefinition Cmd(string sql, object? param) => new(sql, param, Transaction, cancellationToken: Ct);
 
     public Task<IEnumerable<T>> QueryAsync<T>(string sql, object? param = null) => Connection.QueryAsync<T>(Cmd(sql, param));
+    /// <summary>Streams rows instead of buffering the whole result (for large scans; the connection is busy until enumeration ends).</summary>
+    public IAsyncEnumerable<T> QueryStreamAsync<T>(string sql, object? param = null) => Connection.QueryUnbufferedAsync<T>(sql, param, Transaction);
     public Task<T?> QuerySingleOrDefaultAsync<T>(string sql, object? param = null) => Connection.QuerySingleOrDefaultAsync<T>(Cmd(sql, param));
     public Task<T> QuerySingleAsync<T>(string sql, object? param = null) => Connection.QuerySingleAsync<T>(Cmd(sql, param));
     public Task<T?> ExecuteScalarAsync<T>(string sql, object? param = null) => Connection.ExecuteScalarAsync<T>(Cmd(sql, param));
