@@ -93,12 +93,28 @@ try
                 Console.WriteLine($"{e.Id} {e.Status,-18} office={e.TenantId} {e.Reason,-16} ticket={e.Ticket} by {e.ProposedBy}/{e.DecidedBy ?? "-"} executed={(e.ExecutedAt is { } x ? x.ToString("u", CultureInfo.InvariantCulture) : "-")} blobs={e.BlobsErased?.ToString(CultureInfo.InvariantCulture) ?? "-"}");
             return 0;
         }
+        case "telemetry-report":
+        {
+            var days = int.Parse(cfg["days"] ?? "30", CultureInfo.InvariantCulture);
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var lines = await TelemetryReport.BuildAsync(Required(cfg, "Database:Owner"), days, today, cts.Token);
+            Console.WriteLine($"Aggregate product telemetry, {days} days to {today:yyyy-MM-dd} (counts only; no office, user or amount data)");
+            foreach (var l in lines)
+                Console.WriteLine($"  {l.Metric,-24} {l.Value,8}{(l.Gauge ? "  (latest value)" : "")}{(l.LastDay is { } d ? $"  last {d:yyyy-MM-dd}" : "")}");
+            static string Pct(decimal? v) => v is { } x ? $"{x.ToString("0.0", CultureInfo.InvariantCulture)} %" : "n/a (no denominator)";
+            Console.WriteLine("Same-window ratios (not cohorts):");
+            Console.WriteLine($"  first_sync / office_created            {Pct(TelemetryReport.Ratio(lines, "first_sync", "office_created"))}");
+            Console.WriteLine($"  first_recon / office_created           {Pct(TelemetryReport.Ratio(lines, "first_recon", "office_created"))}");
+            Console.WriteLine($"  first_invoice / office_created         {Pct(TelemetryReport.Ratio(lines, "first_invoice", "office_created"))}");
+            Console.WriteLine($"  subscription_activated / trial_started {Pct(TelemetryReport.Ratio(lines, "subscription_activated", "trial_started"))}");
+            return 0;
+        }
         default:
-            Console.Error.WriteLine("Usage: InvoiceOS.Migrator bootstrap-roles | migrate | erasure-propose --office ID --reason CONTRACT_ENDED|CUSTOMER_REQUEST --ticket REF --operator NAME | erasure-approve|erasure-reject|erasure-cancel --id ID --operator NAME | erasure-list | outage-propose --mode M --start YYYY-MM-DD [--end D] [--total-failure true] --reference URL --environment E --operator NAME | outage-approve|outage-reject --id ID --operator NAME | outage-close --id ID --end D --operator NAME | outage-list");
+            Console.Error.WriteLine("Usage: InvoiceOS.Migrator bootstrap-roles | migrate | erasure-propose --office ID --reason CONTRACT_ENDED|CUSTOMER_REQUEST --ticket REF --operator NAME | erasure-approve|erasure-reject|erasure-cancel --id ID --operator NAME | erasure-list | outage-propose --mode M --start YYYY-MM-DD [--end D] [--total-failure true] --reference URL --environment E --operator NAME | outage-approve|outage-reject --id ID --operator NAME | outage-close --id ID --end D --operator NAME | outage-list | telemetry-report [--days N]");
             return 2;
     }
 }
-catch (Exception ex) when (ex is InvalidOperationException or FormatException or Npgsql.NpgsqlException)
+catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentOutOfRangeException or Npgsql.NpgsqlException)
 {
     // Message only: Npgsql messages do not contain passwords; connection strings are never printed.
     Console.Error.WriteLine($"{command} failed: {ex.GetType().Name}: {ex.Message}");

@@ -473,26 +473,47 @@ test("6c. four-eyes: chart of accounts and a rule set are submitted by the owner
   await expect(own.getByRole("button", { name: "Zatwierdź" })).toBeDisabled();
   await own.getByRole("button", { name: "Zamknij" }).first().click();
 
-  // Invite the synthetic reviewer with approval rights in this company only.
+  // The synthetic reviewer gets approval rights in this company only: by invitation, or (when an earlier run in the same office
+  // already made them a member) through the per-company permission dialog.
   await nav("Bezpieczeństwo").click();
-  await page.getByRole("tab", { name: "Zaproszenia" }).click();
-  await page.getByLabel("E-mail").fill(REVIEWER.email);
-  await page.getByLabel("Rola").selectOption("Reviewer");
-  const grant = page.locator(".card:not(:has(.card))").filter({ has: page.getByText(COMPANY_NAME, { exact: true }) });
-  await grant.getByLabel("Odczyt dokumentów").check();
-  await grant.getByLabel("Zatwierdzanie reguł").check();
-  await page.getByRole("button", { name: "Utwórz zaproszenie" }).click();
-  await expect(toast()).toContainText("Utworzono zaproszenie.");
-  const inviteLink = await page.getByLabel("Link zaproszenia").inputValue();
-  expect(inviteLink).toMatch(/\/invite#token=/);
+  const members = (await (await page.request.get(`/api/o/${officeId}/members`)).json()) as { email: string; status: string }[];
+  const alreadyMember = members.some((m) => m.email === REVIEWER.email && m.status === "ACTIVE");
+  let inviteLink = "";
+  if (alreadyMember) {
+    testInfo.annotations.push({ type: "note", description: "Reviewer already a member of this office; granted through the permission dialog." });
+    await page.getByRole("tab", { name: "Zespół i uprawnienia" }).click();
+    await page.getByRole("table", { name: "Członkowie biura" }).getByRole("row").filter({ hasText: REVIEWER.email })
+      .getByRole("button", { name: "Uprawnienia" }).click();
+    const grants = page.getByRole("dialog", { name: /^Uprawnienia: / });
+    const companySelect = grants.getByLabel("Firma");
+    await companySelect.selectOption((await companySelect.locator("option", { hasText: COMPANY_NAME }).first().getAttribute("value"))!);
+    await grants.getByLabel("Odczyt dokumentów").check();
+    await grants.getByLabel("Zatwierdzanie reguł").check();
+    await grants.getByRole("button", { name: "Zapisz dla firmy" }).click();
+    await expect(toast()).toContainText("Zapisano uprawnienia.");
+    await grants.getByRole("button", { name: "Zamknij", exact: true }).click();
+  } else {
+    await page.getByRole("tab", { name: "Zaproszenia" }).click();
+    await page.getByLabel("E-mail").fill(REVIEWER.email);
+    await page.getByLabel("Rola").selectOption("Reviewer");
+    const grant = page.locator(".card:not(:has(.card))").filter({ has: page.getByText(COMPANY_NAME, { exact: true }) });
+    await grant.getByLabel("Odczyt dokumentów").check();
+    await grant.getByLabel("Zatwierdzanie reguł").check();
+    await page.getByRole("button", { name: "Utwórz zaproszenie" }).click();
+    await expect(toast()).toContainText("Utworzono zaproszenie.");
+    inviteLink = await page.getByLabel("Link zaproszenia").inputValue();
+    expect(inviteLink).toMatch(/\/invite#token=/);
+  }
 
   const reviewerContext = await browser.newContext();
   const reviewer = await reviewerContext.newPage();
   try {
     await signIn(reviewer, REVIEWER);
-    await reviewer.goto(inviteLink);
-    await reviewer.getByRole("button", { name: "Przyjmij zaproszenie" }).click();
-    await expect(reviewer).toHaveURL(new RegExp(`/o/${officeId}/today`));
+    if (inviteLink) {
+      await reviewer.goto(inviteLink);
+      await reviewer.getByRole("button", { name: "Przyjmij zaproszenie" }).click();
+      await expect(reviewer).toHaveURL(new RegExp(`/o/${officeId}/today`));
+    }
     const approveFirstPending = async (subject: string) => {
       await reviewer.goto(`/o/${officeId}/c/${companyId}/automations`);
       await reviewer.getByRole("tab", { name: "Wnioski" }).click();

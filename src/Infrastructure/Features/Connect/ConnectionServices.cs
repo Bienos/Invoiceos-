@@ -329,6 +329,7 @@ public sealed class KsefSyncProcessor(Db worker, IKsefReadGatewayClient gateway,
                     await s.ExecuteAsync("UPDATE app.connections SET last_success_at = now(), last_error_code = NULL WHERE company_id = @companyId AND id = @conn",
                         new { companyId, conn = p.ConnectionId });
                     await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), documents: inserted.Count);
+                    await OfficeService.MarkStepAsync(s, "first_sync");
                 }
                 return inserted.Count;
             }, ct);

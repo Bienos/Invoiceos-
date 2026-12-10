@@ -103,7 +103,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | 5 | Interactive/batch sessions, encryption via SDK, UPO, offline/outage modes | Implemented, not verified externally | DEMO only; UPO fetch-later implemented; outage declarations via four-eyes operator commands (`OutageDeclarationTests`, migration 0025) |
 | 5 | Production sends default off | Verified | |
 | 6 | Intelligence: deterministic-first, optional model, suggestions only, default off | Verified (DEMO model) | real model: external blocker |
-| 7 | Commercial: Polish UI, onboarding checklist, plans 299/599/1199 PLN as hypotheses, subscription/trial, hosted payment adapter, settings, export/offboarding, trust center, telemetry | Implemented | provider sandbox not authorized; offboarding/erasure jobs are gaps (G-2, OPS-6) |
+| 7 | Commercial: Polish UI, onboarding checklist, plans 299/599/1199 PLN as hypotheses, subscription/trial, hosted payment adapter, settings, export/offboarding, trust center, telemetry | Implemented (telemetry: activation funnel, trial/conversion and weekly-active gauge counted, operator report `telemetry-report`, `TelemetryTests`; no support-request feature, so support cost is not measured) | provider sandbox not authorized; offboarding/erasure jobs are gaps (G-2, OPS-6) |
 
 ## 3. Architecture, data, security, performance clauses
 

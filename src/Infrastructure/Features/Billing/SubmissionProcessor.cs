@@ -276,7 +276,11 @@ public sealed class SubmissionProcessor(Db worker, IKsefWriteGatewayClient gatew
                   accepted_at = CASE WHEN @st = 'Accepted' THEN now() ELSE accepted_at END, updated_at = now(), row_version = row_version + 1
                 WHERE company_id = @companyId AND id = @id
                 """, new { companyId, id = p.InvoiceId, st = invStatus, ksef = ksefNumber, upo = upoObj });
-            if (newState == "Accepted") await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), invoices: 1);
+            if (newState == "Accepted")
+            {
+                await SubscriptionService.RecordUsageAsync(s, time.GetUtcNow(), invoices: 1);
+                await Organization.OfficeService.MarkStepAsync(s, "first_invoice");
+            }
             // Accepted without a UPO (not downloadable yet): fetch it later instead of leaving the invoice without proof of receipt.
             if (newState == "Accepted" && upoObj is null && a.Value.Element is not null && a.Value.Session is not null)
                 await s.EnqueueAsync(new JobRequest(FetchUpoJobKind, $"upo:{p.AttemptId:N}:0", companyId, new UpoPayload(p.InvoiceId, p.AttemptId, 0),

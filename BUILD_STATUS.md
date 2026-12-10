@@ -214,6 +214,15 @@ not yet measured on RDS/Fargate.
   "Odczyt dokumentów" + "Zatwierdzanie reguł" in this company; the reviewer signs in (password + TOTP) in a separate browser
   context, accepts the invitation link and approves the chart; the owner drafts a rule set over the approved accounts
   (402/221 Dr, 202 Cr), runs the historical simulation and submits; the reviewer approves it and it shows "Tryb cienia".
+- Activation telemetry (DROP-ONE §7, migrations 0033/0034, 2026-12-10): until now only `office_created` and
+  `subscription_activated` were counted and nothing read the counters. Now a trigger on `onboarding_steps` counts the first time each
+  office reaches a milestone (company, connection, import, sync, reconciliation, rule set, accepted invoice; new milestones
+  `first_sync`/`first_invoice` marked by the sync and submission processors), a subscriptions trigger counts trials, and the worker
+  refreshes the `weekly_active_office` gauge hourly. 0034 backfills milestones reached before 0033 without counting them (it lifts
+  FORCE RLS on two tables inside its own transaction; a first version silently found no rows because the owner cannot see tenant rows,
+  caught by `TelemetryTests` and mutation-checked). Operator report: `InvoiceOS.Migrator telemetry-report [--days N]` (runbook §10).
+  `TelemetryTests` 4; integration 117/117; Compose: migrations applied, report printed, backfill inserted 16 milestones with counters
+  unchanged. Not measured: support cost (no support-request feature).
 - S3 blob store (G-2, 2026-12-10): `S3BlobStore` selected by `Platform:BlobBucket` (optional prefix, SSE-KMS key); write-once with
   If-None-Match, SHA-256 checksum, missing blob = FileNotFound (so readers racing a re-encryption follow the object), idempotent delete,
   prefix listing for the storage check. `S3BlobStoreTests` (2, LocalStack): contract, plus encrypted round trip, key retirement and
@@ -249,6 +258,6 @@ not yet measured on RDS/Fargate.
 - Gateway export payload retention: 24 h (sealed at rest, purged by the read gateway).
 
 ## Next work
-Open items in the Known gaps list (age-based document retention, operator UI, metrics);
+Open items in the Known gaps list (age-based document retention, operator UI, support-request feature);
 legal grace period for office erasure; legal retention for audit anchors;
 product approval of the document-allowance tolerance; everything in `docs/release/release-checklist.md` that needs external parties.

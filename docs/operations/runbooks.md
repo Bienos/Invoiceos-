@@ -294,6 +294,20 @@ with legal counsel; minimum 1). Proposal and approval work while it is disabled;
    by their own retention; a restore older than the erasure must be followed by repeating the erasure), external audit anchors (hashes
    only, expire with Object Lock).
 
+## 10. Product telemetry report (aggregate only; migrations 0006, 0033, 0034)
+
+- `dotnet InvoiceOS.Migrator.dll telemetry-report [--days N]` (owner connection, default 30 days, 1–366) prints per metric the sum
+  of daily counts (events) or the latest value (gauge `weekly_active_office`), and four same-window ratios. Ratios are **not
+  cohorts** (an office created before the window can reach a milestone inside it); a zero denominator prints "n/a", not 0 %.
+- What is counted: `office_created`, `trial_started` (subscription inserted as Trialing), the first time an office reaches each
+  milestone (`first_company`, `first_connection`, `first_import`, `first_sync`, `first_recon`, `first_rule_set`, `first_invoice`;
+  derived from `app.onboarding_steps`, so at most once per office), `subscription_activated`, and `weekly_active_office` (offices
+  with an active member who signed in during the last 7 days, refreshed hourly by the worker). `support_request` is defined but
+  nothing records it: there is no support-request feature yet.
+- Nothing else: no office, user, NIP, amount or free text; metric names are CHECK-constrained. DEMO offices are counted like any
+  other, so on an environment with demos the numbers include them.
+- Compose: `docker compose -f infra/local/compose.yaml run --rm --no-deps migrate telemetry-report --days 7`.
+
 ## 8. Gap register (operations)
 | Id | Gap |
 |---|---|

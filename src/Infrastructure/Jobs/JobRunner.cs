@@ -282,6 +282,7 @@ public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs,
         {
             var (jobs, erased) = await RunRetentionAsync(ct);
             _lastRetention = now;
+            await conn.ExecuteScalarAsync<long>(new CommandDefinition("SELECT app.record_weekly_active_offices()", cancellationToken: ct));
             if (jobs + erased > 0) log.LogInformation("Retention purged jobs={Jobs}; erased export blobs={Blobs}", jobs, erased);
             if (rewrapper is not null)
             {
