@@ -99,6 +99,7 @@ function InvoiceView({ d }: { d: S["InvoiceDetail"] }) {
         {d.upoObjectId && <a className="button" href={`/api/o/${officeId}/c/${companyId}/invoices/${inv.id}/upo`} download>Pobierz UPO</a>}
         {canCancel && <button type="button" className="danger" onClick={() => setConfirm("cancel")}>Anuluj…</button>}
       </div>
+      {validate.error && <ErrorBox error={validate.error} />}
       {validate.data && !validate.data.valid && <Issues title="Faktura zawiera błędy." issues={validate.data.issues} />}
 
       <div className="grid two">

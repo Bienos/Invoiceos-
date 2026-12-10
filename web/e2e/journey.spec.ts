@@ -354,6 +354,89 @@ test("6. audit: the log shows the actions performed and the hash chain verifies"
   await checkA11y(page, "audit", testInfo);
 });
 
+test("6b. billing: series, customer, draft, FA(3) validation, approval of the exact version, DEMO KSeF send, UPO", async () => {
+  const testInfo = test.info();
+  // DEMO write connection (the read connection cannot send).
+  await nav("Integracje").click();
+  await page.getByRole("button", { name: "Dodaj połączenie" }).click();
+  const conn = page.getByRole("dialog", { name: "Nowe połączenie KSeF" });
+  await conn.getByLabel("Rodzaj").selectOption("KSEF_WRITE");
+  await conn.getByRole("button", { name: "Utwórz" }).click();
+  await expect(toast()).toContainText("Połączenie DEMO aktywne.");
+  await expect(page.getByRole("table", { name: "Połączenia KSeF" }).getByRole("row").filter({ hasText: "Zapis" })).toContainText("Aktywne");
+
+  // Seller data printed on invoices (validation refuses an invoice without the seller's address).
+  await page.goto(`/o/${officeId}/c/${companyId}/settings`);
+  const seller = page.getByRole("region", { name: "Dane sprzedawcy na fakturach" });
+  await seller.getByLabel("Adres — linia 1").fill("ul. Syntetyczna 10, 00-950 Warszawa");
+  await seller.getByRole("button", { name: "Zapisz dane sprzedawcy" }).click();
+  await expect(toast()).toContainText("Zapisano dane sprzedawcy.");
+
+  await nav("Fakturowanie").click();
+  await expect(page.getByRole("heading", { name: "Fakturowanie", level: 1 })).toBeVisible();
+  await page.getByRole("tab", { name: "Serie numeracji" }).click();
+  await page.getByLabel("Nazwa").fill(`E2E ${RUN}`);
+  await page.getByLabel("Wzorzec").fill(`E2E/${RUN}/{YYYY}/{MM}/{SEQ:3}`);
+  await page.getByRole("button", { name: "Dodaj serię" }).click();
+  await expect(page.getByRole("main").getByText(`E2E/${RUN}/{YYYY}/{MM}/{SEQ:3}`)).toBeVisible();
+
+  await page.getByRole("tab", { name: "Kontrahenci" }).click();
+  await page.getByRole("button", { name: "Dodaj kontrahenta" }).click();
+  const cust = page.getByRole("dialog");
+  await cust.getByLabel("Nazwa").fill(`Nabywca DEMO ${RUN}`);
+  await cust.getByLabel("NIP").fill(syntheticNip(Date.now() % 1_000_000));
+  await cust.getByLabel("Adres — linia 1").fill("ul. Syntetyczna 1, 00-001 Warszawa");
+  await cust.getByRole("button", { name: "Zapisz" }).click();
+  await expect(page.getByRole("main").getByText(`Nabywca DEMO ${RUN}`)).toBeVisible();
+
+  await page.getByRole("link", { name: "Nowa faktura" }).click();
+  await expect(page.getByRole("heading", { name: "Nowa faktura", level: 1 })).toBeVisible();
+  const pick = async (label: string, text: string) => {
+    const select = page.getByLabel(label, { exact: true });
+    const value = await select.locator("option", { hasText: text }).first().getAttribute("value");
+    await select.selectOption(value!);
+  };
+  await pick("Seria", `E2E ${RUN} `);
+  await pick("Nabywca", `Nabywca DEMO ${RUN}`);
+  await page.getByLabel("Opis pozycji 1").fill("Usługa księgowa DEMO");
+  await page.getByLabel("Jednostka pozycji 1").fill("szt.");
+  await page.getByLabel("Ilość pozycji 1").fill("2");
+  await page.getByLabel("Cena netto pozycji 1").fill("150,00");
+  await page.getByLabel("Stawka VAT pozycji 1").selectOption("23");
+  await checkA11y(page, "invoice-editor", testInfo);
+  await page.getByRole("button", { name: "Zapisz szkic" }).click();
+  await expect(toast()).toContainText("Zapisano szkic.");
+  await expect(page).toHaveURL(new RegExp(`/billing/${UUID}$`));
+
+  await page.getByRole("button", { name: "Waliduj (FA(3) + XSD)" }).click();
+  await expect(page.getByText(new RegExp(`E2E/${RUN}/\\d{4}/\\d{2}/001`)).first()).toBeVisible();
+  // Server-computed amounts after validation: 2 × 150,00 net, 23% VAT.
+  const amounts = page.getByRole("region", { name: "Kwoty (obliczone przez serwer)" });
+  await expect(amounts).toContainText("300,00");
+  await expect(amounts).toContainText("69,00");
+  await expect(amounts).toContainText("369,00");
+
+  await page.getByRole("button", { name: "Zatwierdź…" }).click();
+  await page.getByRole("dialog", { name: "Zatwierdź fakturę" }).getByRole("button", { name: "Zatwierdzam tę wersję" }).click();
+  await expect(page.getByRole("region", { name: "Zatwierdzenie" })).toContainText("ważne");
+  await page.getByRole("button", { name: "Wyślij do KSeF…" }).click();
+  await page.getByRole("dialog", { name: "Wyślij do KSeF" }).getByRole("button", { name: "Wyślij" }).click();
+  await expect(toast()).toContainText("Faktura w kolejce do wysyłki.");
+
+  // The worker sends through the write gateway (DEMO simulator) and fetches the UPO.
+  await expect(async () => {
+    await reload();
+    await expect(page.getByText("Przyjęta w KSeF").first()).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+  await expect(page.getByRole("table", { name: "Próby wysyłki do KSeF" })).toContainText("Przyjęta");
+  await expect(page.getByRole("link", { name: "Pobierz UPO" })).toBeVisible({ timeout: 30_000 });
+  const invoiceId = new URL(page.url()).pathname.split("/").pop()!;
+  const xml = await page.request.get(`/api/o/${officeId}/c/${companyId}/invoices/${invoiceId}/xml`);
+  expect(xml.ok()).toBeTruthy();
+  expect(await xml.text()).toContain("<P_15>369.00</P_15>");
+  await checkA11y(page, "invoice-accepted", testInfo);
+});
+
 test("6a. security: the owner rotates the office data key; existing files stay readable", async () => {
   const testInfo = test.info();
   await nav("Bezpieczeństwo").click();
