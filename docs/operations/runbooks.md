@@ -253,6 +253,24 @@ InvoiceOS.Migrator outage-list
   normal fenced path.
 - Communication: incident-response §7.3.
 
+## 9. Office erasure (end of contract or customer request; migration 0030)
+Disabled until `Platform__TenantErasureGraceDays` is set on the worker (the period between approval and execution must be decided
+with legal counsel; minimum 1). Proposal and approval work while it is disabled; nothing is deleted.
+1. Confirm in writing (ticket) that the contract ended or the customer asked for erasure, that the offboarding export was offered
+   (`OFFBOARDING` data export) and that no legal hold or authority request applies.
+2. Operator A: `InvoiceOS.Migrator erasure-propose --office <id> --reason CONTRACT_ENDED|CUSTOMER_REQUEST --ticket <ref> --operator <name>`.
+3. Operator B (different person; the database refuses the proposer): `erasure-approve --id <id> --operator <name>`. From this moment
+   the office is frozen: kill switch on (no sync, no writes), every membership revoked, queued jobs cancelled.
+   `erasure-reject` / `erasure-cancel` stop it before execution; a cancelled office stays frozen and members must be invited again.
+4. After the grace period the worker deletes the office's blobs, then every row of the office in one transaction (originals,
+   invoices, audit log, anchors in the database, wrapped keys), the office row and members who belong to no other office. Anything
+   under `legal_hold` sets the request to `BLOCKED_LEGAL_HOLD` and nothing is deleted until the hold is lifted.
+5. `erasure-list` shows `EXECUTED` with the blob count; `app.tenant_erasures.rows_erased` holds per-table counts (no personal data).
+   `--verify-audit-anchors` reports the office's external anchors as erased, not as tampering.
+6. Not covered: the user accounts at the OIDC provider (delete there), database backups/snapshots/PITR and blob backups (they expire
+   by their own retention; a restore older than the erasure must be followed by repeating the erasure), external audit anchors (hashes
+   only, expire with Object Lock).
+
 ## 8. Gap register (operations)
 | Id | Gap |
 |---|---|
@@ -263,4 +281,5 @@ InvoiceOS.Migrator outage-list
 | OPS-5 | Fixed (migration 0025): four-eyes operator commands in the migrator image (`OutageDeclarationTests`). No web UI for operators. |
 | OPS-6 | Partly fixed (migration 0023): the worker scheduler hourly purges finished jobs of re-runnable kinds older than `Platform:JobRetentionDays` (default 30, minimum 7) and erases blobs of expired exports. Rows of financial-write kinds (`ksef.submit`, `ksef.reconcile_submission`, `rules.apply`, `billing.recurring`) and of unlisted kinds are kept as duplicate-issue protection until a legal retention period is set. |
 | OPS-8 | Fixed (migration 0029): the worker anchors each tenant's verified audit-chain head hourly to S3 Object Lock (COMPLIANCE; file sink locally, not WORM) and `--verify-audit-anchors` compares the chain with the anchors (§2.2 step 3). Alarm `audit-anchor-problem` on worker EventId 4200. Retention period of anchors needs legal confirmation. |
+| OPS-9 | Fixed (migration 0030): four-eyes office erasure (§9), disabled until the grace period is configured. Age-based retention of single documents in an active office is not implemented. |
 | OPS-7 | PITR, snapshot, blob-versioning and backup-account settings exist only as requirements (no IaC). |

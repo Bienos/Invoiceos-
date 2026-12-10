@@ -162,6 +162,14 @@ not yet measured on RDS/Fargate.
   Anchor retention days are a required Terraform input with no default (legal decision).
   Verified 2026-12-10: unit 158/158, integration 103/103, Terraform test 9/9, E2E 7/7 on rebuilt images; Compose worker anchored
   11 tenants and `--verify-audit-anchors` reported ok (exit 0).
+- Office erasure (privacy R-1/R-2/R-3, migration 0030; runbook §9): operators propose and a different operator approves
+  (`InvoiceOS.Migrator erasure-*`); approval freezes the office (kill switch, memberships revoked, queued jobs cancelled). The worker
+  executes only when `Platform:TenantErasureGraceDays` is set (unset by default = disabled; legal decision) and the period has passed:
+  blobs first, then every row of the office in every table with `tenant_id` in one transaction (immutability triggers allow it only
+  to the owner role inside that function), the office, and members left without any office. Legal hold blocks it. The anchor
+  verifier reports erased offices' anchors as erased. Also fixed: setting `legal_hold` on a document always failed (stored generated
+  column `invoice_number_lc` is NULL in a BEFORE trigger). `TenantErasureTests` (2); integration 105/105, unit 158/158, E2E 7/7; CLI checked on Compose (propose, four-eyes refusal, reject, cancel, list).
+  Not done: age-based retention of single documents/invoices, single-person erasure, OIDC-provider accounts, backup copies.
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
   only through SECURITY DEFINER functions); each `/api` request checks it, so a copied cookie stops working after logout, after
@@ -186,7 +194,7 @@ not yet measured on RDS/Fargate.
   current tenant key decrypt-only and adds a new active key, audited. Old objects stay readable (`KeyRotationTests`, `MasterKeyRingTests`).
   Not done: object re-encryption, key destruction, re-wrap of Data Protection keys (they unwrap via the ring; runbook §5.2).
 - Open security/operations items from the threat model and runbooks: no S3 blob adapter (G-2; EFS reference deployment), no external
-  `ObjectCipher` needs crypto review (F-6), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
+  `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
   audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.
@@ -212,6 +220,6 @@ not yet measured on RDS/Fargate.
 - Gateway export payload retention: 24 h (sealed at rest, purged by the read gateway).
 
 ## Next work
-Open items in the Known gaps list (G-2 retention/erasure jobs using blob deletion,
-retention jobs, operator APIs, metrics); legal retention for audit anchors;
+Open items in the Known gaps list (age-based document retention, operator UI, metrics, IBAN hash salt, backup role);
+legal grace period for office erasure; legal retention for audit anchors;
 product approval of the document-allowance tolerance; everything in `docs/release/release-checklist.md` that needs external parties.

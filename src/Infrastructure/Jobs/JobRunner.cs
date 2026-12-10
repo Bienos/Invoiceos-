@@ -229,7 +229,7 @@ public sealed class JobRunner(
 public sealed record JobBacklog(long Ready, long Deferred, long Running, long Dead24h, long OldestReadySeconds);
 
 public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs, RetentionPolicy retention, ILogger<JobScheduler> log, MasterKeyRewrapper? rewrapper = null,
-    Audit.AuditAnchorService? anchors = null)
+    Audit.AuditAnchorService? anchors = null, TenantErasureService? erasure = null)
 {
     /// <summary>Event id of the backlog log line; the CloudWatch metric filters in infra/aws/monitoring.tf match on it.</summary>
     public static readonly EventId BacklogEvent = new(4100, "JobBacklog");
@@ -286,6 +286,11 @@ public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs,
             {
                 var rw = await rewrapper.RunAsync(200, ct);
                 if (rw.Rewrapped + rw.Failed > 0) log.LogWarning("Master-key re-wrap: rewrapped={Rewrapped} failed={Failed}", rw.Rewrapped, rw.Failed);
+            }
+            if (erasure is not null)
+            {
+                var er = await erasure.RunAsync(ct);
+                if (er.Executed + er.Failed > 0) log.LogWarning("Office erasure: executed={Executed} failed={Failed}", er.Executed, er.Failed);
             }
             if (anchors is not null)
             {

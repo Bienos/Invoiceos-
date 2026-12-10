@@ -61,8 +61,38 @@ try
                 Console.WriteLine($"{o.Id} {o.Status,-8} {o.Environment,-4} {o.Mode,-21} {o.StartDate:yyyy-MM-dd}..{(o.EndDate is { } d ? d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "open"),-10} by {o.EnteredBy}/{o.ApprovedBy ?? "-"} {o.OfficialReference}");
             return 0;
         }
+        // Office erasure (runbook §9): four-eyes; approval freezes the office; the worker executes after the configured grace period.
+        case "erasure-propose":
+        {
+            var id = await TenantErasureOperations.ProposeAsync(Required(cfg, "Database:Owner"), Guid.Parse(Required(cfg, "office")),
+                Required(cfg, "reason"), Required(cfg, "ticket"), Required(cfg, "operator"), cts.Token);
+            Console.WriteLine($"Proposed erasure {id} (PENDING). A second operator must run: erasure-approve --id {id} --operator <name>");
+            return 0;
+        }
+        case "erasure-approve":
+        case "erasure-reject":
+        {
+            var status = await TenantErasureOperations.DecideAsync(Required(cfg, "Database:Owner"), Guid.Parse(Required(cfg, "id")), Required(cfg, "operator"),
+                command == "erasure-approve", cts.Token);
+            Console.WriteLine(status == "APPROVED"
+                ? $"Erasure {cfg["id"]}: APPROVED. The office is frozen now; the worker erases it after Platform:TenantErasureGraceDays (disabled while unset)."
+                : $"Erasure {cfg["id"]}: {status}.");
+            return 0;
+        }
+        case "erasure-cancel":
+        {
+            await TenantErasureOperations.CancelAsync(Required(cfg, "Database:Owner"), Guid.Parse(Required(cfg, "id")), Required(cfg, "operator"), cts.Token);
+            Console.WriteLine($"Erasure {cfg["id"]} cancelled. If it had been approved, the office stays frozen (kill switch) and members must be invited again.");
+            return 0;
+        }
+        case "erasure-list":
+        {
+            foreach (var e in await TenantErasureOperations.ListAsync(Required(cfg, "Database:Owner"), cts.Token))
+                Console.WriteLine($"{e.Id} {e.Status,-18} office={e.TenantId} {e.Reason,-16} ticket={e.Ticket} by {e.ProposedBy}/{e.DecidedBy ?? "-"} executed={(e.ExecutedAt is { } x ? x.ToString("u", CultureInfo.InvariantCulture) : "-")} blobs={e.BlobsErased?.ToString(CultureInfo.InvariantCulture) ?? "-"}");
+            return 0;
+        }
         default:
-            Console.Error.WriteLine("Usage: InvoiceOS.Migrator bootstrap-roles | migrate | outage-propose --mode M --start YYYY-MM-DD [--end D] [--total-failure true] --reference URL --environment E --operator NAME | outage-approve|outage-reject --id ID --operator NAME | outage-close --id ID --end D --operator NAME | outage-list");
+            Console.Error.WriteLine("Usage: InvoiceOS.Migrator bootstrap-roles | migrate | erasure-propose --office ID --reason CONTRACT_ENDED|CUSTOMER_REQUEST --ticket REF --operator NAME | erasure-approve|erasure-reject|erasure-cancel --id ID --operator NAME | erasure-list | outage-propose --mode M --start YYYY-MM-DD [--end D] [--total-failure true] --reference URL --environment E --operator NAME | outage-approve|outage-reject --id ID --operator NAME | outage-close --id ID --end D --operator NAME | outage-list");
             return 2;
     }
 }

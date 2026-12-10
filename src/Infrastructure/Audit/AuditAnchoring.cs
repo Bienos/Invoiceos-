@@ -182,7 +182,7 @@ public sealed record AuditAnchorRun(int Anchored, int Broken, int Failed);
 
 public sealed record AnchorProblem(Guid? TenantId, long? Seq, string Code, string? Ref);
 
-public sealed record AuditAnchorReport(string Sink, bool SinkIsWorm, int Tenants, int AnchorsChecked, IReadOnlyList<AnchorProblem> Problems)
+public sealed record AuditAnchorReport(string Sink, bool SinkIsWorm, int Tenants, int AnchorsChecked, IReadOnlyList<AnchorProblem> Problems, int ErasedTenantAnchors = 0)
 {
     public bool Ok => Problems.Count == 0;
 }
@@ -239,9 +239,12 @@ public sealed class AuditAnchorService(Db worker, IAuditAnchorSink sink, TimePro
         var inSink = new HashSet<(Guid, long)>();
         var tenants = new HashSet<Guid>();
         var checkedCount = 0;
+        var erasedAnchors = 0;
+        var erased = (await conn.QueryAsync<Guid>(new CommandDefinition("SELECT tenant_id FROM app.erased_tenants()", cancellationToken: ct))).ToHashSet();
         await foreach (var r in sink.ListAsync(tenant, ct))
         {
             if (r.Anchor is not { } a) { problems.Add(new(null, null, "ANCHOR_UNREADABLE_" + r.Error, r.Ref)); continue; }
+            if (erased.Contains(a.TenantId)) { erasedAnchors++; continue; } // office erased by an approved request (migration 0030)
             checkedCount++;
             tenants.Add(a.TenantId);
             inSink.Add((a.TenantId, a.Seq));
@@ -262,7 +265,7 @@ public sealed class AuditAnchorService(Db worker, IAuditAnchorSink sink, TimePro
                 "SELECT broken_seq FROM app.audit_segment_verify(@t, 0, '\\x00'::bytea)", new { t }, cancellationToken: ct));
             if (broken is not null) problems.Add(new(t, broken, "CHAIN_BROKEN", null));
         }
-        return new AuditAnchorReport(sink.Kind, sink.IsWorm, tenants.Count, checkedCount, problems);
+        return new AuditAnchorReport(sink.Kind, sink.IsWorm, tenants.Count, checkedCount, problems, erasedAnchors);
     }
 }
 

@@ -88,9 +88,9 @@ Outside the database:
 
 | Id | Gap |
 |---|---|
-| R-1 | `offices.offboarding_requested_at` and `offices.retention_until` are unused. |
-| R-2 | No retention or deletion procedure for immutable tables, although the triggers reference one ("deletion only via retention procedure"). |
-| R-3 | No crypto-shredding: nothing sets `tenant_keys.status = 'DESTROYED'`, and the wrapped key is not removed. |
+| R-1 | **Partly fixed (migration 0030):** approving an office erasure sets `offboarding_requested_at` and freezes the office. `offices.retention_until` is still unused. |
+| R-2 | **Partly fixed (migration 0030):** whole-office erasure (end of contract or customer request): four-eyes operator approval, immediate freeze, execution by the worker after `Platform:TenantErasureGraceDays` (unset = disabled), blocked by any legal hold; deletes every blob and every row of the office in every table with `tenant_id` (including originals, invoices, audit log and keys), the office and members left without any office (`TenantErasureTests`). **Still missing:** age-based retention of individual documents/invoices inside an active office, and erasure of a single person's data (Art. 17) short of erasing the office; identities at the OIDC provider and backup/PITR copies are not touched (they expire by their own retention). |
+| R-3 | **Fixed for office erasure (migration 0030):** the office's wrapped data keys are deleted with its rows, so blob copies left in backups cannot be decrypted once database backups containing the keys have expired. No per-key destruction inside an active office. |
 | R-4 | **Fixed (migration 0023):** the worker deletes the blob of an expired, unheld export and records it in `app.object_erasures`; the immutable `objects` row (hash) stays as evidence (`RetentionTests`). |
 | R-5 | **Partly fixed (migration 0023):** finished jobs of re-runnable kinds are purged after `Platform:JobRetentionDays` (default 30, a proposal requiring legal review); financial-write job rows are kept (`RetentionTests`). |
 | R-6 | `bank_statements.account_iban_sha256` is an unsalted SHA-256 of an IBAN, which is reversible by enumeration. Treat it as personal data. |

@@ -17,7 +17,7 @@ public sealed class ImportCorrectnessTests(PostgresFixture pg)
 {
     private const string ErpHeader = "id;nr;waluta;brutto;data;status";
 
-    private static JsonObject ErpManifest(byte[] csv, long count) => new()
+    internal static JsonObject ErpManifest(byte[] csv, long count) => new()
     {
         ["format"] = "invoiceos.erp-neutral/1",
         ["sourceSystem"] = "demo-erp",
@@ -32,7 +32,7 @@ public sealed class ImportCorrectnessTests(PostgresFixture pg)
         ["valueMaps"] = new JsonObject { ["postingState"] = new JsonObject { ["B"] = "buffer", ["Z"] = "posted" } },
     };
 
-    private static byte[] Json(JsonObject o) => Encoding.UTF8.GetBytes(o.ToJsonString());
+    internal static byte[] Json(JsonObject o) => Encoding.UTF8.GetBytes(o.ToJsonString());
 
     private static async Task<JsonElement> ImportAsync(ApiClient c, string basePath, Guid id) =>
         (await c.GetAsync($"{basePath}/imports")).EnumerateArray().Single(i => i.GetProperty("id").GetGuid() == id);

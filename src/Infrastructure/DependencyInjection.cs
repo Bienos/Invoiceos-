@@ -41,6 +41,9 @@ public sealed class PlatformOptions
     public string? DemoPaymentSecret { get; set; }
     /// <summary>Minutes after a send attempt before a conclusive KSeF miss proves absence (see SubmissionPolicy).</summary>
     public int AbsenceProofMinutes { get; set; } = 60;
+    /// <summary>Days between the four-eyes approval of an office erasure and its execution. Unset = office erasure disabled
+    /// (default; the period must be decided with legal counsel). Minimum 1.</summary>
+    public int? TenantErasureGraceDays { get; set; }
     /// <summary>Days after which finished jobs of re-runnable kinds are purged (proposal, requires legal review; minimum 7).</summary>
     public int JobRetentionDays { get; set; } = 30;
 }
@@ -94,6 +97,8 @@ public static class DependencyInjection
         services.AddSingleton<TenantKeyRing>();
         services.AddSingleton<MasterKeyRewrapper>();
         services.AddSingleton<StorageConsistencyCheck>();
+        services.AddSingleton(new TenantErasurePolicy(platform.TenantErasureGraceDays is { } g ? Math.Max(g, 1) : null));
+        services.AddSingleton<TenantErasureService>();
         var anchorSink = role == DbRole.Worker ? Audit.AuditAnchorSinkFactory.Create(platform, TimeProvider.System) : null;
         if (anchorSink is not null)
         {
