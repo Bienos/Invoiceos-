@@ -1,5 +1,5 @@
 <Project>
-  <!-- Central, pinned package versions. Update deliberately and record in docs/DEPENDENCIES.md. -->
+  <!-- Central, pinned package versions. Update deliberately and record the reason in BUILD_STATUS.md. -->
   <PropertyGroup>
     <!-- Transitive pinning: a PackageVersion listed here also overrides the version of that package when it arrives transitively
          (used for security fixes in dependencies of the official KSeF SDK and IdentityModel). -->

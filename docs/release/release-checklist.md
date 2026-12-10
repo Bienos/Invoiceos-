@@ -9,7 +9,7 @@ Legend: ✅ evidence in repository · 🟡 partially evidenced · ⛔ external /
 ## A. Build and supply chain
 | # | Gate | State | Evidence / owner |
 |---|---|---|---|
-| A1 | Clean restore with lockfiles (`--locked-mode`), .NET build with analyzers as errors | ✅ locally | `BUILD_STATUS.md`; CI job `dotnet` (green on GitHub, run 48445192439, 2026-12-10) |
+| A1 | Clean restore with lockfiles (`--locked-mode`), .NET build with analyzers as errors | ✅ locally | `BUILD_STATUS.md`; CI job `dotnet` (green on GitHub, run 48456350835, 2026-12-10) |
 | A2 | Unit + integration tests green on the release commit | 🟡 green locally | CI run on the tagged commit required |
 | A3 | Web lint, typecheck, Vitest, production build | ✅ locally | CI job `web` |
 | A4 | Playwright E2E journey green against Compose | ✅ locally (7/7) | `web/e2e/journey.spec.ts`; not yet in CI |

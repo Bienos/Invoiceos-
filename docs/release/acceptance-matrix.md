@@ -27,7 +27,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 
 | Area | Requirement | Disposition | Evidence |
 |---|---|---|---|
-| Build | Clean restore with lockfiles, .NET build/test | Verified locally | `packages.lock.json` per project, `Directory.Packages.props`; CI job `dotnet` (green on GitHub, run 48445192439, 2026-12-10) |
+| Build | Clean restore with lockfiles, .NET build/test | Verified locally | `packages.lock.json` per project, `Directory.Packages.props`; CI job `dotnet` (green on GitHub, run 48456350835, 2026-12-10) |
 | Build | TS lint/typecheck/test/build | Verified locally | `web/` scripts; CI job `web` |
 | Build | No fabricated green results | Verified (process) | `BUILD_STATUS.md` records only observed runs; invalid benchmark runs are marked INVALID by the harness (exit code 2) |
 | Local app | Reproducible Compose startup, migrations, synthetic seed | Verified | `infra/local/compose.yaml`; migrator service; seed of DEMO office/companies; Keycloak login with TOTP verified |
@@ -117,7 +117,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Object storage deletion (retention/erasure) | Gap (partial) | `IBlobStore.DeleteAsync` implemented and tested (`StorageTests`); retention/erasure job missing (G-2, OPS-6); EFS-backed store in IaC, no S3 adapter |
 | Audit tamper detection | Verified, with gap | hash chain verified; actor fields bound to the verified context and role (`AuditActorBindingTests`, migration 0022); no external anchor of the chain head yet (G-4 residual) |
 | IaC with no apply | Verified offline | `infra/aws`, `terraform test` (mocked provider) |
-| CI with tests, scans, SBOM | Implemented | `.github/workflows/ci.yml` runs on GitHub on every push; all 11 jobs green in run 48445192439 (2026-12-10) |
+| CI with tests, scans, SBOM | Implemented | `.github/workflows/ci.yml` runs on GitHub on every push; all 11 jobs green in run 48456350835 (2026-12-10) |
 | Threat model, DPA, retention, incident, runbooks, restore drill, dashboards/alerts, cost model | Delivered as drafts | `docs/security`, `docs/privacy`, `docs/operations`, `docs/perf` |
 | Benchmarks 1k/10k/100k, p50/p95, throughput, memory, cost | Verified locally | `docs/perf/benchmark-report.md` |
 | Customer-managed deployment via same artifacts | Implemented (template) | same images + Terraform root module; not exercised |

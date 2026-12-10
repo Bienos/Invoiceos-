@@ -19,7 +19,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
 | WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
 | WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (7/7, axe 0 violations, no CSP violations); benchmarks measured (`docs/perf/benchmark-report.md`) |
-| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI runs on GitHub on every push: all 11 jobs green in run 48445192439 (commit 4a16a36, 2026-12-10) — .NET build/unit/integration, web, CodeQL ×2, Terraform, secret/vuln/IaC scan + SBOM, 5 container image builds with Trivy gate (earlier runs failed that gate on glibc CVE-2026-136270, fixed by applying Ubuntu security updates in the runtime stage); `infra/aws` Terraform validated + `terraform test` 7/7 (mocked provider, never applied); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
+| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI runs on GitHub on every push: all 11 jobs green in run 48456350835 (commit 1e84de8, 2026-12-10) — .NET build/unit/integration, web, CodeQL ×2, Terraform, secret/vuln/IaC scan + SBOM, 5 container image builds with Trivy gate (earlier runs failed that gate on glibc CVE-2026-136270, fixed by applying Ubuntu security updates in the runtime stage); `infra/aws` Terraform validated + `terraform test` 7/7 (mocked provider, never applied); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
 
 ## Verified results (exact commands)
 ```
@@ -141,6 +141,10 @@ not yet measured on RDS/Fargate.
 - Post-restore storage check (OPS-1, migration 0028): `dotnet InvoiceOS.Worker.dll --check-storage [--sample N] [--tenant id]` finds
   missing blobs, decrypts a random sample and verifies hash and size, reports orphan blobs and temporary uploads; read-only, exit 1 on
   missing/corrupted objects (`StorageConsistencyCheckTests`; Compose stack: 106 objects, 20 sampled, exit 0).
+- Dependency security pin (2026-12-10): CI's `dotnet list package --vulnerable` gate failed on transitive `Microsoft.Bcl.Cryptography`
+  10.0.2 (HIGH, GHSA-jhxf-6qff-p2jg; nuget.org flags every 10.0.x up to 10.0.15). `Directory.Packages.props` now enables
+  `CentralPackageTransitivePinningEnabled` (the previous property name had no effect) and pins 10.0.16; transitive
+  `Microsoft.IdentityModel.*` align from 8.19.2 to the pinned 8.23.0. Advisories will keep appearing: the CI gate is the control.
 - Monthly document volume allowance per plan: computed for display, not enforced.
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
