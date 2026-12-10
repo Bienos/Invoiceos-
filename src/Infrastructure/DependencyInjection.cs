@@ -20,6 +20,12 @@ public sealed class PlatformOptions
 {
     /// <summary>Local blob root (encrypted objects). In the AWS reference deployment this is an encrypted EFS mount (no S3 adapter yet).</summary>
     public string StorageRoot { get; set; } = Path.Combine(Path.GetTempPath(), "invoiceos-blobs");
+    /// <summary>S3 bucket for encrypted object blobs. When set, blobs go to S3 instead of <see cref="StorageRoot"/>.</summary>
+    public string? BlobBucket { get; set; }
+    /// <summary>Optional key prefix inside <see cref="BlobBucket"/>.</summary>
+    public string? BlobPrefix { get; set; }
+    /// <summary>Optional KMS key for SSE-KMS on blob uploads (otherwise the bucket's default encryption applies).</summary>
+    public string? BlobKmsKeyId { get; set; }
     /// <summary>Base64 256-bit master key for the local key provider. Development/test only; production requires a KMS-backed provider.</summary>
     public string? LocalMasterKey { get; set; }
     public string LocalMasterKeyRef { get; set; } = "local:v1";
@@ -112,7 +118,9 @@ public static class DependencyInjection
             services.AddSingleton(anchorSink);
             services.AddSingleton<Audit.AuditAnchorService>();
         }
-        services.AddSingleton<IBlobStore>(_ => new FileSystemBlobStore(platform.StorageRoot));
+        services.AddSingleton<IBlobStore>(_ => string.IsNullOrWhiteSpace(platform.BlobBucket)
+            ? new FileSystemBlobStore(platform.StorageRoot)
+            : new S3BlobStore(new Amazon.S3.AmazonS3Client(), platform.BlobBucket!, platform.BlobPrefix, platform.BlobKmsKeyId));
         services.AddSingleton<ObjectStorage>();
 
         // Gateways (HTTP, HMAC-signed). Unconfigured gateways fail closed with GATEWAY_NOT_CONFIGURED.

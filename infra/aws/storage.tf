@@ -1,11 +1,12 @@
 # Object storage for originals and generated artefacts.
 #
-# The application build stores objects through IBlobStore, whose only implementation is FileSystemBlobStore
-# (src/Infrastructure/Storage/ObjectStorage.cs): envelope-encrypted blobs (AES-GCM, per-tenant data keys) written
-# immutably under Platform__StorageRoot, shared by api and worker. There is NO S3 adapter in the code, so this
-# reference does NOT create an S3 object bucket (an unused bucket would be fake capability). Instead the same
-# filesystem contract is provided by EFS, mounted at /data/blobs in api and worker exactly like the compose volume.
-# When an S3 IBlobStore adapter exists, replace this file with a private SSE-KMS, versioned, TLS-only bucket.
+# The application stores objects through IBlobStore: envelope-encrypted blobs (AES-GCM, per-tenant data keys) written
+# immutably and shared by api and worker. This reference deploys FileSystemBlobStore on EFS, mounted at /data/blobs in
+# api and worker exactly like the compose volume (Platform__StorageRoot).
+# The code also has S3BlobStore (src/Infrastructure/Storage/S3BlobStore.cs, selected by Platform__BlobBucket, optional
+# Platform__BlobPrefix / Platform__BlobKmsKeyId; write-once via If-None-Match, SHA-256 checksums; tested against LocalStack).
+# Switching this reference to it (private SSE-KMS, versioned, TLS-only bucket with a noncurrent-version expiry, api/worker
+# IAM limited to Get/Put/Delete/List on the bucket, EFS removed) is not done here yet: it is a separate, reviewed change.
 
 resource "aws_efs_file_system" "objects" {
   creation_token   = "${local.name}-objects"

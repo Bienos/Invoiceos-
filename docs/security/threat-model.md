@@ -153,7 +153,7 @@ Status after follow-up work (2026-12-09; each fix has a test): **G-1 fixed** (`A
 | Id | Severity (proposed) | Finding | Where |
 |---|---|---|---|
 | G-1 | High (release blocker for hosted prod) | No KMS-backed `IMasterKeyProvider`. The worker has no production-grade check. | `src/Infrastructure/DependencyInjection.cs`, `src/Worker/Program.cs` |
-| G-2 | High | No S3 blob store and no blob delete operation. Retention and erasure for blobs are impossible. | `src/Application/Common/Ports.cs` `IBlobStore` |
+| G-2 | High → Low | Fixed in code: `IBlobStore.DeleteAsync` (filesystem, used by retention, erasure and re-encryption) and `S3BlobStore` (write-once, SHA-256 checksums, missing = not found; `S3BlobStoreTests` against LocalStack). The AWS reference still deploys the filesystem store on EFS. | `src/Application/Common/Ports.cs` `IBlobStore`, `src/Infrastructure/Storage/S3BlobStore.cs` |
 | G-3 | High | No AWS IaC. Network isolation, TLS between API/Worker and gateways, private health endpoints and backup encryption are unevidenced. | `infra/` |
 | G-4 | Medium → Low | Actor fields bound to the verified context (0022); hash-chain heads anchored hourly to S3 Object Lock (0029). Residual: un-anchored last hour; same-tenant context spoofing by a role with arbitrary SQL. | `0001_foundation.sql` `audit_chain`, `0007_security.sql` grants |
 | F-1 | Medium | Webhook inbox insert and processing are not atomic, so a failed processing is lost as `DUPLICATE` on retry. | `CommercialServices.cs` `WebhookService.ProcessAsync` |

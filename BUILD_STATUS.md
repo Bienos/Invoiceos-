@@ -205,7 +205,11 @@ not yet measured on RDS/Fargate.
   (`DESTROYED`, wrapped bytes cleared, audited). `KeyRetirementTests` (4); integration 110/110, E2E 8/8 (new step: owner rotates the office key in the UI, an original still
   downloads), 2026-12-10. Compose: after the E2E rotation the worker re-encrypted 11 objects (failed 0, pending 0); `--check-storage
   --sample 200` then decrypted all 172 objects, 0 missing, 0 orphan blobs, exit 0.
-- Open security/operations items from the threat model and runbooks: no S3 blob adapter (G-2; EFS reference deployment), no external
+- S3 blob store (G-2, 2026-12-10): `S3BlobStore` selected by `Platform:BlobBucket` (optional prefix, SSE-KMS key); write-once with
+  If-None-Match, SHA-256 checksum, missing blob = FileNotFound (so readers racing a re-encryption follow the object), idempotent delete,
+  prefix listing for the storage check. `S3BlobStoreTests` (2, LocalStack): contract, plus encrypted round trip, key retirement and
+  `--check-storage` on S3; integration 113/113. The Terraform reference still uses EFS (switch not done).
+- Open security/operations items from the threat model and runbooks: Terraform reference not yet switched to the S3 blob store, no external
   `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set). `pg_dump` uses the optional read-only `invoiceos_backup` role (BYPASSRLS; RDS support for granting BYPASSRLS not verified).
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
