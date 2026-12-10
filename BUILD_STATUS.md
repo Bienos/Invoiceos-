@@ -174,7 +174,9 @@ not yet measured on RDS/Fargate.
   `bank_statements.account_iban_sha256` was dropped (privacy R-6). Optional backup role `invoiceos_backup` (read-only,
   BYPASSRLS, `pg_read_all_data`, default read-only transactions) created by `bootstrap-roles` when a backup password is set
   (Compose and Terraform secret `db/backup`); `BackupRoleTests` dumps with it; Compose dump contained all 216 document rows.
-- Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
+- Sync retry after partial persistence (fixed 2026-12-10): part 0 records the snapshot id on the export run and a retried job continues
+  that snapshot; invoices already stored are skipped before their XML is written again (no duplicate originals). `KsefSyncRetryTests`
+  (second part fails once; fails on the previous code); integration 111/111, E2E 8/8.
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
   only through SECURITY DEFINER functions); each `/api` request checks it, so a copied cookie stops working after logout, after
   `POST /api/auth/logout-all` ("Wyloguj wszędzie" in the UI) and when the account is disabled (`SessionRevocationTests`, 5 tests).

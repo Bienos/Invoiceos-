@@ -198,8 +198,8 @@ public sealed class KsefSyncProcessor(Db worker, IKsefReadGatewayClient gateway,
         var run = await worker.RunAsync(ctx, async s =>
         {
             await s.AssertFenceAsync(job);
-            var open = await s.QuerySingleOrDefaultAsync<(Guid Id, string? Ref, DateTimeOffset From)?>("""
-                SELECT id, reference_number, window_from FROM app.ksef_export_runs
+            var open = await s.QuerySingleOrDefaultAsync<(Guid Id, string? Ref, DateTimeOffset From, Guid? Snapshot)?>("""
+                SELECT id, reference_number, window_from, snapshot_id FROM app.ksef_export_runs
                 WHERE company_id = @companyId AND connection_id = @conn AND subject_type = @st AND status IN ('REQUESTED','PROCESSING','DOWNLOADED')
                 ORDER BY created_at DESC LIMIT 1
                 """, new { companyId, conn = p.ConnectionId, st = p.SubjectType });
@@ -207,16 +207,16 @@ public sealed class KsefSyncProcessor(Db worker, IKsefReadGatewayClient gateway,
             var cur = await s.QuerySingleAsync<(DateTimeOffset Cp, DateTimeOffset? Next)>("""
                 SELECT continuation_point, next_allowed_at FROM app.ksef_sync_cursors WHERE company_id = @companyId AND connection_id = @conn AND subject_type = @st
                 """, new { companyId, conn = p.ConnectionId, st = p.SubjectType });
-            if (cur.Next is { } next && next > time.GetUtcNow()) return (Run: ((Guid, string?, DateTimeOffset)?)null, Wait: next - time.GetUtcNow());
+            if (cur.Next is { } next && next > time.GetUtcNow()) return (Run: ((Guid, string?, DateTimeOffset, Guid?)?)null, Wait: next - time.GetUtcNow());
             var id = Guid.CreateVersion7();
             await s.ExecuteAsync("""
                 INSERT INTO app.ksef_export_runs (tenant_id, company_id, id, connection_id, connection_epoch, subject_type, window_from, job_id)
                 VALUES (app.tenant_id(), @companyId, @id, @conn, @epoch, @st, @from, @job)
                 """, new { companyId, id, conn = p.ConnectionId, epoch = connRef.Epoch, st = p.SubjectType, from = cur.Cp, job = job.Id });
-            return (Run: ((Guid, string?, DateTimeOffset)?)(id, null, cur.Cp), Wait: (TimeSpan?)null);
+            return (Run: ((Guid, string?, DateTimeOffset, Guid?)?)(id, null, cur.Cp, null), Wait: (TimeSpan?)null);
         }, ct);
         if (run.Run is null) return new Outcome("DEFERRED_MIN_INTERVAL", 0, false, run.Wait);
-        var (runId, reference, windowFrom) = run.Run.Value;
+        var (runId, reference, windowFrom, resumedSnapshot) = run.Run.Value;
 
         // 2. Start export at the gateway if not yet started.
         if (reference is null)
@@ -259,7 +259,9 @@ public sealed class KsefSyncProcessor(Db worker, IKsefReadGatewayClient gateway,
         var unsupported = 0;
         var integrityIssues = 0;
         var direction = p.SubjectType == "Subject1" ? DocumentDirection.Outgoing : p.SubjectType == "Subject2" ? DocumentDirection.Incoming : DocumentDirection.ThirdParty;
-        var snapshotId = Guid.CreateVersion7();
+        // A retry after a partially persisted run continues the same snapshot (recorded on the run with part 0), so earlier parts'
+        // documents are not left attached to an abandoned in-progress snapshot.
+        var snapshotId = resumedSnapshot ?? Guid.CreateVersion7();
         var total = 0;
         for (var part = 0; part < Math.Max(1, status.PartCount); part++)
         {
@@ -276,11 +278,20 @@ public sealed class KsefSyncProcessor(Db worker, IKsefReadGatewayClient gateway,
                         VALUES (app.tenant_id(), @companyId, @snapshotId, 'KSEF', @conn, @dirs, 'UNKNOWN', 'EXPORT_IN_PROGRESS', @by)
                         ON CONFLICT DO NOTHING
                         """, new { companyId, snapshotId, conn = p.ConnectionId, dirs = new[] { DocumentWriter.DirectionText(direction) }, by = job.RequestedBy });
+                if (part == 0)
+                    await s.ExecuteAsync("UPDATE app.ksef_export_runs SET snapshot_id = @snapshotId WHERE company_id = @companyId AND id = @runId AND snapshot_id IS NULL",
+                        new { companyId, runId, snapshotId });
+                // Invoices already stored (an earlier attempt of this run, or an overlapping window) are skipped before their XML is written
+                // again; the insert below would ignore them anyway (unique KSeF number), so only duplicate blobs are avoided.
+                var known = (await s.QueryAsync<string>(
+                    "SELECT ksef_number FROM app.documents WHERE company_id = @companyId AND source = 'KSEF' AND ksef_number = ANY(@nums)",
+                    new { companyId, nums = data.Invoices.Select(i => i.KsefNumber).ToArray() })).ToHashSet(StringComparer.Ordinal);
                 var docs = new List<DocumentToInsert>();
                 foreach (var inv in data.Invoices)
                 {
                     var xml = Convert.FromBase64String(inv.XmlBase64);
                     if (!string.Equals(Hashing.Sha256Hex(xml), inv.Sha256Hex, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("KSEF_XML_HASH_MISMATCH");
+                    if (known.Contains(inv.KsefNumber)) continue;
                     var obj = await storage.PutBytesAsync(s, companyId, "KSEF_XML", "application/xml", xml);
                     var parsed = Fa3Parser.Parse(xml, companyNip, SourceSystem.Ksef, inv.KsefNumber);
                     if (!parsed.Supported || parsed.Document is null) { unsupported++; continue; }
