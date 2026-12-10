@@ -44,6 +44,10 @@ public sealed class PlatformOptions
     /// <summary>Days between the four-eyes approval of an office erasure and its execution. Unset = office erasure disabled
     /// (default; the period must be decided with legal counsel). Minimum 1.</summary>
     public int? TenantErasureGraceDays { get; set; }
+    /// <summary>Days a retired tenant data key stays usable once no object references it; null (default) disables key destruction.</summary>
+    public int? TenantKeyDestructionGraceDays { get; set; }
+    /// <summary>Objects re-encrypted onto the active tenant key per hourly scheduler run.</summary>
+    public int ReencryptBatchSize { get; set; } = 200;
     /// <summary>Days after which finished jobs of re-runnable kinds are purged (proposal, requires legal review; minimum 7).</summary>
     public int JobRetentionDays { get; set; } = 30;
 }
@@ -96,6 +100,9 @@ public static class DependencyInjection
         });
         services.AddSingleton<TenantKeyRing>();
         services.AddSingleton<MasterKeyRewrapper>();
+        services.AddSingleton(new KeyRetirementPolicy(platform.TenantKeyDestructionGraceDays is { } kg ? Math.Max(kg, 1) : null,
+            Math.Clamp(platform.ReencryptBatchSize, 1, 1000)));
+        services.AddSingleton<KeyRetirementService>();
         services.AddSingleton<StorageConsistencyCheck>();
         services.AddSingleton(new TenantErasurePolicy(platform.TenantErasureGraceDays is { } g ? Math.Max(g, 1) : null));
         services.AddSingleton<TenantErasureService>();

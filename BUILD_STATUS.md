@@ -196,7 +196,13 @@ not yet measured on RDS/Fargate.
   stay decrypt-only through `MasterKeyRing`; the worker re-wraps tenant data keys onto the current master key hourly
   (compare-and-swap, worker role only); `POST /api/o/{id}/security/data-key/rotate` (UI button on the security page) makes the
   current tenant key decrypt-only and adds a new active key, audited. Old objects stay readable (`KeyRotationTests`, `MasterKeyRingTests`).
-  Not done: object re-encryption, key destruction, re-wrap of Data Protection keys (they unwrap via the ring; runbook §5.2).
+  Not done: re-wrap of Data Protection keys (they unwrap via the ring; runbook §5.2).
+- Key retirement (migration 0032): the worker re-encrypts objects still under a retired tenant key hourly (decrypt + hash check, new
+  write-once blob, second decrypt check, compare-and-swap of `storage_key`/`key_id` only, old blob deleted; readers racing the swap
+  follow the object) and, only when `Platform:TenantKeyDestructionGraceDays` is set, destroys retired keys no live object references
+  (`DESTROYED`, wrapped bytes cleared, audited). `KeyRetirementTests` (4); integration 110/110, E2E 8/8 (new step: owner rotates the office key in the UI, an original still
+  downloads), 2026-12-10. Compose: after the E2E rotation the worker re-encrypted 11 objects (failed 0, pending 0); `--check-storage
+  --sample 200` then decrypted all 172 objects, 0 missing, 0 orphan blobs, exit 0.
 - Open security/operations items from the threat model and runbooks: no S3 blob adapter (G-2; EFS reference deployment), no external
   `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set). `pg_dump` uses the optional read-only `invoiceos_backup` role (BYPASSRLS; RDS support for granting BYPASSRLS not verified).
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.

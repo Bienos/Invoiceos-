@@ -123,8 +123,20 @@ public sealed class ObjectStorage(IBlobStore blobs, TenantKeyRing keys)
             "SELECT id, kind, sha256, size_bytes, content_type, storage_key, key_id FROM app.objects WHERE company_id = @companyId AND id = @id",
             new { companyId, id });
         if (row.Id == Guid.Empty) throw AppException.NotFound("Plik");
+        Stream enc;
+        try { enc = await blobs.OpenReadAsync(row.StorageKey, s.Ct); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Re-encryption (KeyRetirementService) may have swapped the object onto a new blob and deleted the old one after this
+            // row was read. Read committed: the re-read sees the swap. Anything else is a genuinely missing blob.
+            var moved = await s.QuerySingleOrDefaultAsync<(string StorageKey, Guid KeyId)>(
+                "SELECT storage_key, key_id FROM app.objects WHERE company_id = @companyId AND id = @id", new { companyId, id });
+            if (moved.StorageKey is null || moved.StorageKey == row.StorageKey) throw;
+            row = row with { StorageKey = moved.StorageKey, KeyId = moved.KeyId };
+            enc = await blobs.OpenReadAsync(row.StorageKey, s.Ct);
+        }
+        await using var _ = enc;
         var key = await keys.KeyAsync(s, row.KeyId);
-        await using var enc = await blobs.OpenReadAsync(row.StorageKey, s.Ct);
         await using var hashing = new HashingWriteStream(output);
         await ObjectCipher.DecryptAsync(enc, hashing, key, ObjectCipher.Binding(s.Context.TenantId, companyId, id), s.Ct);
         if (!CryptographicOperations.FixedTimeEquals(hashing.Hash(), row.Sha) || hashing.Written != row.Size)

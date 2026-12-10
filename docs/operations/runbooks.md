@@ -183,10 +183,27 @@ Procedure for a release that contains migrations:
 - **Rotate:** a user with `OfficeSecurityManage` (Owner, SecurityAdmin) calls `POST /api/o/{officeId}/security/data-key/rotate`
   (UI: Bezpieczeństwo → wyłącznik → "Zrotuj klucz danych"). `app.rotate_tenant_key` requires a tenant **and** user context, marks
   the current key `DECRYPT_ONLY` with `rotated_at`, inserts a new `ACTIVE` key and the API writes audit `security.data_key_rotated`.
-- New objects use the new key; existing objects keep their `key_id` and stay readable. There is no re-encryption of existing objects
-  and no `DESTROYED` transition (crypto-shredding needs the legal retention periods, R-2/R-3).
+- New objects use the new key; existing objects stay readable under the `DECRYPT_ONLY` key until they are re-encrypted.
+- **Re-encryption (migration 0032, always on):** every hour the worker (`KeyRetirementService`, `Platform:ReencryptBatchSize`, default
+  200 objects per run) takes objects whose key is `DECRYPT_ONLY`, decrypts each one and checks its recorded SHA-256 and size, encrypts
+  it under the `ACTIVE` key into a **new** blob, decrypts that blob again and checks it, then swaps `storage_key`/`key_id` with
+  `app.record_object_reencryption` (compare-and-swap; the immutability trigger allows only these two columns, only inside that
+  function) and deletes the old blob. Object id, hash, size and every other column stay unchanged. Audit
+  `security.objects_reencrypted` (count per office per run). Erased export objects and offices with an approved erasure are skipped.
+  An object that fails verification is left on its old key and logged ("Re-encryption of object ... failed"); investigate it with
+  `--check-storage` (§2.2) before anything else. A crash leaves at most an orphan blob (reported, never fails the storage check).
+  Readers that resolved the old blob just before the swap re-read the row and follow the object.
+- **Key destruction (crypto-shredding, disabled by default):** set `Platform__TenantKeyDestructionGraceDays` (no default; decide how long
+  a retired key must stay usable, at least as long as you may restore a backup that references the old blobs). A `DECRYPT_ONLY` key
+  retired at least that many days ago and referenced by no object that still has a blob becomes `DESTROYED`, its wrapped bytes are
+  cleared and audit `security.data_key_destroyed` is written. **Irreversible.** Database backups taken earlier still contain the wrapped
+  key until they expire; old blob copies in backups or S3 versions become unreadable only after that.
+- Progress, as the worker role: `SELECT * FROM app.key_retirement_status();` (`decrypt_only_keys`, `objects_pending`, `destroyed_keys`).
 - Tests: `KeyRotationTests.Rotating_the_tenant_key_keeps_old_objects_readable_and_new_objects_use_the_new_key`,
-  `...Rotation_requires_security_permission_and_acts_only_on_the_callers_tenant`.
+  `...Rotation_requires_security_permission_and_acts_only_on_the_callers_tenant`, `KeyRetirementTests` (4: re-encryption and
+  grace-gated destruction, referenced or corrupt objects keep their key, database guards, reader racing the swap).
+  Compose 2026-12-10: the E2E journey rotated an office key; the worker re-encrypted its 11 objects; `--check-storage --sample 200`
+  decrypted all 172 objects with 0 orphans.
 
 ### 5.4 Gateway sealing keys and HMAC secrets
 - Sealing: add the new key to `Gateway__CredentialKeys__<ref>`, set `Gateway__ActiveCredentialKeyRef=<ref>`, and keep old refs listed.
@@ -280,7 +297,7 @@ with legal counsel; minimum 1). Proposal and approval work while it is disabled;
 | OPS-1 | Fixed (migration 0028): `--check-storage` command of the worker image (§3). No automatic orphan clean-up. |
 | OPS-2 | Fixed: `--revoke-dataprotection-keys "<reason>"` command of the API image (§5.1). Instances must be restarted afterwards. |
 | OPS-3 | Fixed (migration 0027): retired master keys are decrypt-only via `MasterKeyRing`; the worker re-wraps tenant data keys hourly (§5.2). Data Protection keys are not re-wrapped; removal of a retired key before they expire is not verified. |
-| OPS-4 | Fixed (migration 0027): API/UI rotation by `OfficeSecurityManage` (§5.3). No re-encryption of existing objects, no key destruction. |
+| OPS-4 | Fixed (migrations 0027, 0032): API/UI rotation by `OfficeSecurityManage`, hourly verified re-encryption of existing objects, key destruction after `Platform:TenantKeyDestructionGraceDays` (disabled while unset) (§5.3). |
 | OPS-5 | Fixed (migration 0025): four-eyes operator commands in the migrator image (`OutageDeclarationTests`). No web UI for operators. |
 | OPS-6 | Partly fixed (migration 0023): the worker scheduler hourly purges finished jobs of re-runnable kinds older than `Platform:JobRetentionDays` (default 30, minimum 7) and erases blobs of expired exports. Rows of financial-write kinds (`ksef.submit`, `ksef.reconcile_submission`, `rules.apply`, `billing.recurring`) and of unlisted kinds are kept as duplicate-issue protection until a legal retention period is set. |
 | OPS-8 | Fixed (migration 0029): the worker anchors each tenant's verified audit-chain head hourly to S3 Object Lock (COMPLIANCE; file sink locally, not WORM) and `--verify-audit-anchors` compares the chain with the anchors (§2.2 step 3). Alarm `audit-anchor-problem` on worker EventId 4200. Retention period of anchors needs legal confirmation. |

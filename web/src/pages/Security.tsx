@@ -215,7 +215,7 @@ function KillSwitch() {
         {companySwitch.error && <ErrorBox error={companySwitch.error} />}
       </Section>
       <Section title="Klucz szyfrowania danych biura">
-        <p>Rotacja tworzy nowy klucz dla nowych plików. Dotychczasowe pliki pozostają czytelne starym kluczem, który od tej chwili służy wyłącznie do odczytu. Operacja jest zapisywana w dzienniku.</p>
+        <p>Rotacja tworzy nowy klucz dla nowych plików. Dotychczasowe pliki są w tle przeszyfrowywane nowym kluczem (każdy plik jest sprawdzany sumą kontrolną); do tego czasu stary klucz służy wyłącznie do odczytu. Operacja jest zapisywana w dzienniku.</p>
         <button type="button" disabled={rotate.isPending} onClick={() => { if (window.confirm("Utworzyć nowy klucz danych biura?")) rotate.mutate(); }}>Zrotuj klucz danych</button>
         {rotate.error && <ErrorBox error={rotate.error} />}
       </Section>

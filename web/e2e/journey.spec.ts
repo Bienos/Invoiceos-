@@ -354,6 +354,23 @@ test("6. audit: the log shows the actions performed and the hash chain verifies"
   await checkA11y(page, "audit", testInfo);
 });
 
+test("6a. security: the owner rotates the office data key; existing files stay readable", async () => {
+  const testInfo = test.info();
+  await nav("Bezpieczeństwo").click();
+  await page.getByRole("tab", { name: "Wyłącznik awaryjny" }).click();
+  page.once("dialog", (d) => void d.accept());
+  await page.getByRole("button", { name: "Zrotuj klucz danych" }).click();
+  await expect(toast()).toContainText("Nowy klucz danych jest aktywny");
+  await checkA11y(page, "security-key", testInfo);
+  // Files written under the previous key are still served (they are re-encrypted in the background by the worker).
+  const docs = await page.request.get(`/api/o/${officeId}/c/${companyId}/documents?Source=KSEF&Size=1`);
+  expect(docs.ok()).toBeTruthy();
+  const first = ((await docs.json()) as { items: { id: string }[] }).items[0]!;
+  const original = await page.request.get(`/api/o/${officeId}/c/${companyId}/documents/${first.id}/original`);
+  expect(original.ok()).toBeTruthy();
+  expect(await original.text()).toContain("<Faktura");
+});
+
 test("7. security smoke: CSP header on the SPA and no CSP violations during the journey", async ({ request }) => {
   for (const path of ["/", `/o/${officeId}/today`, "/login"]) {
     const res = await request.get(path);
