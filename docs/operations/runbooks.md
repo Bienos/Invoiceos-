@@ -129,10 +129,14 @@ Procedure for a release that contains migrations:
 - Generation and rotation are automatic: ASP.NET Core's key manager creates a new key before expiry (default lifetime 90 days). Each
   key's XML is envelope-encrypted with the master key (`MasterKeyXmlEncryptor`) and appended (the API role may only SELECT/INSERT).
   All API instances share the ring (test `ApiHostingTests.Session_and_antiforgery_survive_across_api_instances_with_encrypted_key_ring`).
-- **Emergency revocation (forces global logout):** there is no API or CLI for it (gap OPS-2). The procedure, *not drilled*: run a
-  one-off maintenance command using `IKeyManager.RevokeAllKeys(DateTimeOffset.UtcNow, reason)` against the same DB and master key. That
-  appends revocation XML through the repository. Then restart the API instances. Do **not** delete rows: deleting the active key makes
-  existing cookies undecryptable, which has the same user effect but leaves no record.
+- **Emergency revocation (forces global logout; gap OPS-2 fixed):** run the API image once with the API's configuration:
+  `dotnet InvoiceOS.Api.dll --revoke-dataprotection-keys "<reason>"` (Compose: `docker compose run --rm --no-deps api
+  --revoke-dataprotection-keys "<reason>"`; AWS: an ECS run-task of the API task definition with the command overridden). It calls
+  `IKeyManager.RevokeAllKeys` (a `<revocation>` element with the reason is appended; no rows are deleted) and creates a new key at once.
+  Without a reason it exits 2. **Then restart every API instance**: running instances cache the key ring and would keep accepting old
+  cookies until their next refresh. Every user signs in again; per-user sessions can also be ended with `POST /api/auth/logout-all`.
+- Tests: `ApiHostingTests.Revoking_all_data_protection_keys_invalidates_existing_cookies_and_new_logins_work`; command run against
+  the local Compose stack (2026-12-10).
 
 ### 5.2 Platform master key (wraps tenant data keys and Data Protection keys)
 - Providers: `AwsKmsMasterKeyProvider` (`Platform:KmsKeyId`, reference `aws-kms:<key id>`) or, outside Production,
@@ -240,7 +244,7 @@ InvoiceOS.Migrator outage-list
 | Id | Gap |
 |---|---|
 | OPS-1 | No blob/DB consistency check tool after restore. |
-| OPS-2 | No CLI/API for Data Protection key revocation. |
+| OPS-2 | Fixed: `--revoke-dataprotection-keys "<reason>"` command of the API image (§5.1). Instances must be restarted afterwards. |
 | OPS-3 | Fixed (migration 0027): retired master keys are decrypt-only via `MasterKeyRing`; the worker re-wraps tenant data keys hourly (§5.2). Data Protection keys are not re-wrapped; removal of a retired key before they expire is not verified. |
 | OPS-4 | Fixed (migration 0027): API/UI rotation by `OfficeSecurityManage` (§5.3). No re-encryption of existing objects, no key destruction. |
 | OPS-5 | Fixed (migration 0025): four-eyes operator commands in the migrator image (`OutageDeclarationTests`). No web UI for operators. |

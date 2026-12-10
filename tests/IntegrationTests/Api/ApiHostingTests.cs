@@ -135,6 +135,62 @@ public sealed class ApiHostingTests(PostgresFixture pg)
     }
 
     [Fact]
+    public async Task Revoking_all_data_protection_keys_invalidates_existing_cookies_and_new_logins_work()
+    {
+        using var hostA = new ApiHost(pg);
+        using var a = RawClient(hostA);
+        var jar = new Dictionary<string, string>();
+        var token = await CsrfAsync(a, jar);
+        using (var login = new HttpRequestMessage(HttpMethod.Post, "/api/auth/dev-login") { Content = JsonContent.Create(new { email = "dp-revoke@example.test", name = "DP" }) })
+        {
+            login.Headers.Add("Cookie", CookieHeader(jar));
+            login.Headers.Add("X-XSRF-TOKEN", token);
+            using var res = await a.SendAsync(login);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            Remember(jar, res);
+        }
+        var before = await CountRevocationsAsync();
+
+        Assert.Throws<ArgumentException>(() => DataProtectionMaintenance.RevokeAll(hostA.Services, " ", TimeProvider.System));
+        var newKey = DataProtectionMaintenance.RevokeAll(hostA.Services, "IT: suspected key exposure (synthetic)", TimeProvider.System);
+        Assert.NotEqual(Guid.Empty, newKey);
+        Assert.Equal(before + 1, await CountRevocationsAsync());   // recorded in the append-only ring with its reason
+
+        // A freshly started instance (as after the runbook's restart) refuses the old session cookie ...
+        using var hostB = new ApiHost(pg);
+        using var b = RawClient(hostB);
+        using (var me = new HttpRequestMessage(HttpMethod.Get, "/api/me"))
+        {
+            me.Headers.Add("Cookie", CookieHeader(jar));
+            using var res = await b.SendAsync(me);
+            Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        }
+        // ... and a new sign-in works with the new key.
+        var jar2 = new Dictionary<string, string>();
+        var t2 = await CsrfAsync(b, jar2);
+        using (var login = new HttpRequestMessage(HttpMethod.Post, "/api/auth/dev-login") { Content = JsonContent.Create(new { email = "dp-revoke@example.test", name = "DP" }) })
+        {
+            login.Headers.Add("Cookie", CookieHeader(jar2));
+            login.Headers.Add("X-XSRF-TOKEN", t2);
+            using var res = await b.SendAsync(login);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            Remember(jar2, res);
+        }
+        using (var me = new HttpRequestMessage(HttpMethod.Get, "/api/me"))
+        {
+            me.Headers.Add("Cookie", CookieHeader(jar2));
+            using var res = await b.SendAsync(me);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        }
+    }
+
+    private async Task<long> CountRevocationsAsync()
+    {
+        await using var conn = new NpgsqlConnection(pg.AdminDbConnectionString);
+        return await conn.ExecuteScalarAsync<long>("SELECT count(*) FROM app.dataprotection_keys WHERE xml LIKE '<revocation%'");
+    }
+
+    [Fact]
     public async Task Session_and_antiforgery_survive_across_api_instances_with_encrypted_key_ring()
     {
         // Two independent API processes (separate DI containers, no shared memory) over the same database.
@@ -182,12 +238,12 @@ public sealed class ApiHostingTests(PostgresFixture pg)
         // The key ring is stored wrapped by the master key: no plaintext key material in the database.
         await using var conn = new NpgsqlConnection(pg.AdminDbConnectionString);
         var rows = (await conn.QueryAsync<string>("SELECT xml FROM app.dataprotection_keys")).ToList();
-        Assert.NotEmpty(rows);
-        Assert.All(rows, x =>
-        {
-            Assert.Contains("<invoiceosEncryptedKey", x, StringComparison.Ordinal);
-            Assert.DoesNotContain("<value>", x, StringComparison.Ordinal);
-        });
+        var keyRows = rows.Where(x => x.StartsWith("<key ", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(keyRows);
+        Assert.All(keyRows, x => Assert.Contains("<invoiceosEncryptedKey", x, StringComparison.Ordinal));
+        // Revocation records (no key material) are the only other element kind.
+        Assert.All(rows.Except(keyRows), x => Assert.StartsWith("<revocation ", x, StringComparison.Ordinal));
+        Assert.All(rows, x => Assert.DoesNotContain("<value>", x, StringComparison.Ordinal));
         // The application role can append but never rewrite or delete keys.
         await using var app = new NpgsqlConnection(pg.AppConnectionString);
         var ex = await Assert.ThrowsAsync<PostgresException>(() => app.ExecuteAsync("DELETE FROM app.dataprotection_keys"));

@@ -34,6 +34,27 @@ public static class DataProtectionSetup
     }
 }
 
+/// <summary>
+/// Emergency revocation of every Data Protection key (runbook §5.1, gap OPS-2): all session cookies and antiforgery tokens become
+/// unreadable, so every user must sign in again. The revocation is appended to the key ring with its reason (no rows are deleted) and a
+/// new key is created at once. Other running API instances cache the ring: restart them afterwards so they stop accepting old cookies.
+/// Run as <c>InvoiceOS.Api --revoke-dataprotection-keys "reason"</c> with the API's configuration.
+/// </summary>
+public static class DataProtectionMaintenance
+{
+    public const string RevokeCommand = "--revoke-dataprotection-keys";
+
+    public static Guid RevokeAll(IServiceProvider services, string reason, TimeProvider time)
+    {
+        if (string.IsNullOrWhiteSpace(reason) || reason.Length > 500) throw new ArgumentException("A reason (1-500 characters) is required.", nameof(reason));
+        var keys = services.GetRequiredService<IKeyManager>();
+        var now = time.GetUtcNow();
+        keys.RevokeAllKeys(now, reason.Trim());
+        var lifetime = services.GetRequiredService<IOptions<KeyManagementOptions>>().Value.NewKeyLifetime;
+        return keys.CreateNewKey(now, now + lifetime).KeyId;
+    }
+}
+
 /// <summary>Append-only key ring storage. The key manager calls this synchronously and rarely (startup, refresh about once a day, rotation).</summary>
 public sealed class PostgresXmlRepository(Db db) : IXmlRepository
 {

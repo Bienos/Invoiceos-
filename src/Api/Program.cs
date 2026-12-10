@@ -71,6 +71,13 @@ var app = builder.Build();
 
 // Production refuses development-grade key material (envelope keys must be wrapped by a KMS-backed provider) and test-only timing.
 ProductionGuards.Enforce(app.Services, app.Environment);
+if (args.Length > 0 && args[0] == DataProtectionMaintenance.RevokeCommand)
+{
+    if (args.Length != 2) { Console.Error.WriteLine($"usage: {DataProtectionMaintenance.RevokeCommand} \"reason\""); return 2; }
+    var keyId = DataProtectionMaintenance.RevokeAll(app.Services, args[1], TimeProvider.System);
+    Console.WriteLine($"All Data Protection keys revoked; new key {keyId}. Restart every API instance now.");
+    return 0;
+}
 
 app.UseForwardedHeaders();
 app.UseInvoiceOsSecurityHeaders();
@@ -111,5 +118,6 @@ app.Map("/api/{**rest}", () => Results.Problem(statusCode: 404, title: "Nie znal
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();
+return 0;
 
 public partial class Program;
