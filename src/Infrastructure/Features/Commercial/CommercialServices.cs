@@ -12,12 +12,36 @@ namespace InvoiceOS.Infrastructure.Features.Commercial;
 
 public sealed record SubscriptionDto(string PlanCode, string PlanName, decimal MonthlyNetPln, string Status, DateTimeOffset? TrialEndsAt, DateTimeOffset? CurrentPeriodEnd,
     string Provider, int ActiveCompanies, int MaxActiveCompanies, long DocumentsThisMonth, int IncludedDocuments, int Users, int MaxUsers,
-    bool WritesAllowed, string WritesReason, string PlanCatalogVersion);
+    bool WritesAllowed, string WritesReason, string PlanCatalogVersion, long DocumentImportCap, string DocumentVolumeLevel);
 
 public sealed record UsageMonth(string Month, long DocumentsIngested, long InvoicesIssued, long ReconRuns, int ActiveCompanies);
 
-public sealed class SubscriptionService(TimeProvider time)
+public sealed class SubscriptionService(TimeProvider time, DocumentVolumePolicy? volume = null)
 {
+    private readonly int _tolerance = (volume ?? new DocumentVolumePolicy()).TolerancePercent;
+
+    public static string MonthKey(DateTimeOffset now) => now.ToUniversalTime().ToString("yyyy-MM", CultureInfo.InvariantCulture);
+
+    public static async Task<long> DocumentsThisMonthAsync(DbSession s, DateTimeOffset now) =>
+        await s.ExecuteScalarAsync<long?>("SELECT documents_ingested FROM app.usage_monthly WHERE tenant_id = app.tenant_id() AND month = @m",
+            new { m = MonthKey(now) }) ?? 0;
+
+    /// <summary>All-or-nothing volume check for a bulk import adding <paramref name="adding"/> documents (see DocumentAllowance).
+    /// Serialised per tenant with the plan-limit lock, so two concurrent imports cannot both fit under the cap. Call inside the
+    /// transaction that records the usage.</summary>
+    public static async Task RequireDocumentVolumeAsync(DbSession s, DateTimeOffset now, long adding, int tolerancePercent)
+    {
+        await LockPlanLimitsAsync(s);
+        var plan = await s.ExecuteScalarAsync<string>("SELECT plan_code FROM app.subscriptions WHERE tenant_id = app.tenant_id()") ?? "START";
+        var used = await DocumentsThisMonthAsync(s, now);
+        var d = DocumentAllowance.CheckImport(PlanCatalog.Get(plan), used, adding, tolerancePercent);
+        if (!d.Allowed)
+            throw new AppException(AppErrorKind.PaymentRequired, d.Reason,
+                "Import przekroczyłby miesięczny limit dokumentów planu. Synchronizacja KSeF, odczyt i eksport działają dalej; zmień plan lub zaczekaj do nowego miesiąca.");
+    }
+
+    public Task RequireDocumentVolumeAsync(DbSession s, long adding) => RequireDocumentVolumeAsync(s, time.GetUtcNow(), adding, _tolerance);
+
     public async Task<SubscriptionState> StateAsync(DbSession s)
     {
         var r = await s.QuerySingleOrDefaultAsync<(string PlanCode, string Status, DateTimeOffset? TrialEndsAt, DateTimeOffset? CurrentPeriodEnd)>(
@@ -61,11 +85,11 @@ public sealed class SubscriptionService(TimeProvider time)
         var provider = await s.ExecuteScalarAsync<string>("SELECT provider FROM app.subscriptions WHERE tenant_id = app.tenant_id()") ?? "NONE";
         var active = await s.ExecuteScalarAsync<int>("SELECT count(*)::int FROM app.companies WHERE tenant_id = app.tenant_id() AND archived_at IS NULL");
         var users = await s.ExecuteScalarAsync<int>("SELECT count(*)::int FROM app.memberships WHERE tenant_id = app.tenant_id() AND status = 'ACTIVE'");
-        var docs = await s.ExecuteScalarAsync<long?>("SELECT documents_ingested FROM app.usage_monthly WHERE tenant_id = app.tenant_id() AND month = @m",
-            new { m = time.GetUtcNow().ToString("yyyy-MM", CultureInfo.InvariantCulture) }) ?? 0;
+        var docs = await DocumentsThisMonthAsync(s, time.GetUtcNow());
         var d = Entitlements.Check(state, Capability.Write, time.GetUtcNow(), active);
         return new SubscriptionDto(plan.Code, plan.Name, plan.MonthlyNetPln, state.Status.ToString(), state.TrialEndsAt, state.CurrentPeriodEnd, provider,
-            active, plan.MaxActiveCompanies, docs, plan.IncludedDocumentsPerMonth, users, plan.MaxUsers, d.Allowed, d.Reason, PlanCatalog.Version);
+            active, plan.MaxActiveCompanies, docs, plan.IncludedDocumentsPerMonth, users, plan.MaxUsers, d.Allowed, d.Reason, PlanCatalog.Version,
+            DocumentAllowance.HardCap(plan, _tolerance), DocumentAllowance.Level(plan, docs, _tolerance));
     }
 
     public async Task<IReadOnlyList<UsageMonth>> UsageAsync(DbSession s) =>
@@ -77,7 +101,7 @@ public sealed class SubscriptionService(TimeProvider time)
         ON CONFLICT (tenant_id, month) DO UPDATE SET documents_ingested = app.usage_monthly.documents_ingested + excluded.documents_ingested,
           invoices_issued = app.usage_monthly.invoices_issued + excluded.invoices_issued, recon_runs = app.usage_monthly.recon_runs + excluded.recon_runs,
           active_companies = excluded.active_companies, updated_at = now()
-        """, new { m = now.ToString("yyyy-MM", CultureInfo.InvariantCulture), documents, invoices, reconRuns });
+        """, new { m = MonthKey(now), documents, invoices, reconRuns });
 
     /// <summary>Aggregate telemetry: one counter per day and metric, nothing else.</summary>
     public static Task TelemetryAsync(DbSession s, string metric) => s.ExecuteAsync(

@@ -23,6 +23,8 @@ public sealed class PlatformOptions
     /// <summary>Base64 256-bit master key for the local key provider. Development/test only; production requires a KMS-backed provider.</summary>
     public string? LocalMasterKey { get; set; }
     public string LocalMasterKeyRef { get; set; } = "local:v1";
+    /// <summary>Bulk imports are refused once the month's documents would exceed the plan allowance by more than this (0-100 %).</summary>
+    public int DocumentOverageTolerancePercent { get; set; } = Domain.Commercial.DocumentAllowance.DefaultTolerancePercent;
     /// <summary>Retired local master keys (decrypt-only during rotation): Platform:RetiredLocalMasterKeys:{n}:Key (base64) and :Ref.</summary>
     public List<RetiredLocalKey> RetiredLocalMasterKeys { get; set; } = [];
     /// <summary>Retired AWS KMS key ids (decrypt-only during rotation to a different KMS key; automatic KMS rotation needs none).</summary>
@@ -44,6 +46,8 @@ public sealed class RetiredLocalKey
 }
 
 /// <summary>Retention maintenance settings for the worker scheduler.</summary>
+/// <summary>Monthly document allowance enforcement (Domain.Commercial.DocumentAllowance): bulk imports are refused above allowance + tolerance.</summary>
+public sealed record DocumentVolumePolicy(int TolerancePercent = Domain.Commercial.DocumentAllowance.DefaultTolerancePercent);
 public sealed record RetentionPolicy(int JobRetentionDays, int BatchSize = 500);
 
 public static class DependencyInjection
@@ -140,6 +144,7 @@ public static class DependencyInjection
         services.AddSingleton<Jobs.JobClient>();
         services.AddSingleton<Jobs.JobRunner>();
         services.AddSingleton(new RetentionPolicy(Math.Max(7, platform.JobRetentionDays)));
+        services.AddSingleton(new DocumentVolumePolicy(Math.Clamp(platform.DocumentOverageTolerancePercent, 0, 100)));
         services.AddSingleton<Jobs.JobScheduler>();
         return services;
     }

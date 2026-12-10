@@ -209,6 +209,8 @@ public sealed class ImportService(ObjectStorage storage, SubscriptionService sub
     {
         s.Context.RequireWritable(companyId, RequiredPermission(kind));
         await subscriptions.RequireAsync(s, Domain.Commercial.Capability.Write);
+        // Early refusal when the month is already at the import cap (the job re-checks with the exact number of new documents).
+        if (kind is "MANUAL_XML" or "ERP_NEUTRAL") await subscriptions.RequireDocumentVolumeAsync(s, 1);
         var objectKind = kind switch
         {
             "MANUAL_XML" => "MANUAL_XML",
@@ -242,8 +244,18 @@ public sealed class ImportService(ObjectStorage storage, SubscriptionService sub
 }
 
 /// <summary>Worker side of document imports (manual XML incl. ZIP, neutral ERP). Originals are preserved; coverage is explicit.</summary>
-public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider time)
+public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider time, DocumentVolumePolicy? volume = null)
 {
+    private readonly int _tolerance = (volume ?? new DocumentVolumePolicy()).TolerancePercent;
+
+    /// <summary>Plan volume check after the exact number of new (non-duplicate) documents is known; on refusal the caller rolls back to
+    /// its savepoint so the import leaves no snapshot or documents (all or nothing) and is marked FAILED with PLAN_DOCUMENT_LIMIT.</summary>
+    private async Task<bool> FitsPlanAsync(DbSession s, long adding)
+    {
+        try { await SubscriptionService.RequireDocumentVolumeAsync(s, time.GetUtcNow(), adding, _tolerance); return true; }
+        catch (AppException ex) when (ex.Code == "PLAN_DOCUMENT_LIMIT") { return false; }
+    }
+
     private const int Batch = 1000;
 
     private sealed record ImportRow(Guid Id, string Kind, Guid FileObjectId, Guid? ManifestObjectId, string Status);
@@ -288,6 +300,7 @@ public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider 
             entries.Add(("upload.xml", bytes, imp.FileObjectId));
         }
 
+        await s.Transaction.SaveAsync("xml_import", s.Ct);
         var snapshot = Guid.CreateVersion7();
         await s.ExecuteAsync("""
             INSERT INTO app.source_snapshots (tenant_id, company_id, id, source, coverage_status, coverage_reason, original_object_id, created_by)
@@ -319,6 +332,12 @@ public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider 
             }
         }
         var inserted = await DocumentWriter.InsertBatchAsync(s, companyId, snapshot, docs, company.IsDemo);
+        if (!await FitsPlanAsync(s, inserted.Count))
+        {
+            await s.Transaction.RollbackAsync("xml_import", s.Ct);
+            await FailAsync(s, companyId, importId, "PLAN_DOCUMENT_LIMIT");
+            return;
+        }
         var duplicates = docs.Count - inserted.Count;
         for (var i = 0; i < duplicates; i++) rejections.Add(new { row = 0, code = "DUPLICATE_ORIGINAL_ALREADY_IMPORTED", column = "" });
         await s.ExecuteAsync("UPDATE app.source_snapshots SET record_count = @n, completed_at = now() WHERE company_id = @companyId AND id = @snapshot",
@@ -394,6 +413,12 @@ public sealed class DocumentImportProcessor(ObjectStorage storage, TimeProvider 
         {
             await s.Transaction.RollbackAsync("erp_import", s.Ct);
             await FailAsync(s, companyId, importId, ex.Code);
+            return;
+        }
+        if (!await FitsPlanAsync(s, accepted))
+        {
+            await s.Transaction.RollbackAsync("erp_import", s.Ct);
+            await FailAsync(s, companyId, importId, "PLAN_DOCUMENT_LIMIT");
             return;
         }
         var coverage = summary.CoverageStatus == "COMPLETE" && accepted == summary.Accepted ? "COMPLETE" : "INCOMPLETE";

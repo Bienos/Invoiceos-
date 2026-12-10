@@ -133,6 +133,14 @@ public sealed class ApiClient(HttpClient http) : IDisposable
 
     public async Task<Guid> UploadAsync(string url, string kind, string fileName, byte[] file, byte[]? manifest = null)
     {
+        using var res = await UploadResponseAsync(url, kind, fileName, file, manifest);
+        var text = await res.Content.ReadAsStringAsync();
+        Assert.True(res.IsSuccessStatusCode, $"upload {kind} → {(int)res.StatusCode}: {text}");
+        return JsonDocument.Parse(text).RootElement.GetProperty("id").GetGuid();
+    }
+
+    public async Task<HttpResponseMessage> UploadResponseAsync(string url, string kind, string fileName, byte[] file, byte[]? manifest = null)
+    {
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent(kind), "kind");
         var f = new ByteArrayContent(file);
@@ -144,10 +152,7 @@ public sealed class ApiClient(HttpClient http) : IDisposable
             m.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             form.Add(m, "manifest", "manifest.json");
         }
-        var res = await SendAsync(HttpMethod.Post, url, form);
-        var text = await res.Content.ReadAsStringAsync();
-        Assert.True(res.IsSuccessStatusCode, $"upload {kind} → {(int)res.StatusCode}: {text}");
-        return JsonDocument.Parse(text).RootElement.GetProperty("id").GetGuid();
+        return await SendAsync(HttpMethod.Post, url, form);
     }
 
     public void Dispose() => http.Dispose();

@@ -202,6 +202,17 @@ export const entitlementReasons: Record<string, string> = {
   SUBSCRIPTION_NOT_ACTIVE: "Subskrypcja nie jest aktywna (zakończył się okres próbny lub opłacony okres)",
   PLAN_EXCLUDES_AUTOMATION: "Plan nie obejmuje automatyzacji", PLAN_EXCLUDES_BILLING: "Plan nie obejmuje fakturowania",
   PLAN_COMPANY_LIMIT: "Osiągnięto limit aktywnych firm w planie",
+  PLAN_DOCUMENT_LIMIT: "Import przekroczyłby miesięczny limit dokumentów planu (z tolerancją); plik nie został zaimportowany. Synchronizacja z KSeF działa dalej",
   PLAN_USER_LIMIT: "Osiągnięto limit użytkowników w planie (otwarte zaproszenia też zajmują miejsce)",
 };
 export const entitlementText = (code: string) => entitlementReasons[code] ?? code;
+
+/** Monthly document allowance level (server: DocumentAllowance.Level). */
+export function documentVolumeText(level: string, cap: number): string | null {
+  switch (level) {
+    case "NEAR_LIMIT": return "Wykorzystano ponad 80% dokumentów zawartych w planie na ten miesiąc.";
+    case "OVER_ALLOWANCE": return `Przekroczono liczbę dokumentów zawartych w planie. Importy plików są przyjmowane do ${cap.toLocaleString("pl-PL")} dokumentów w miesiącu; synchronizacja z KSeF nie jest ograniczana.`;
+    case "IMPORTS_BLOCKED": return `Osiągnięto miesięczny limit ${cap.toLocaleString("pl-PL")} dokumentów — importy plików XML i ERP są wstrzymane do następnego miesiąca lub zmiany planu. Synchronizacja z KSeF działa dalej.`;
+    default: return null;
+  }
+}

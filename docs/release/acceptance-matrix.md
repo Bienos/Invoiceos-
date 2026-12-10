@@ -76,7 +76,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Subscription | Signed webhook, duplicate event | Verified (DEMO provider) | `ApiOperationsTests.Demo_checkout_activates_subscription_and_forged_webhooks_are_rejected`; `WebhookInboxTests` (retry after failure, in-progress overlap, payload swap) |
 | Subscription | Provider sandbox | External blocker | payment sandbox not authorized |
 | Subscription | Entitlement checks | Verified | entitlement tests in `CommonTests`; `ApiOperationsTests.Invitations_respect_the_plan_user_limit_counting_open_invitations` |
-| Subscription | Monthly document volume allowance | Gap | computed for display, not enforced |
+| Subscription | Monthly document volume allowance | Implemented (policy pending product approval) | hard cap = included + 20 % tolerance; bulk XML/ERP imports refused all-or-nothing (`PLAN_DOCUMENT_LIMIT`, 402 at cap); KSeF sync never blocked; `ImportCorrectnessTests` |
 | Subscription | No card storage | Verified by design | hosted checkout; inbox stores only ids and payload hash |
 | Operations | No secrets/payload in logs | Verified (partial) | redaction tests in `CommonTests`; worker logs only codes; full log audit is part of the pentest |
 | Operations | Restore/rollback drill | Verified locally | `docs/operations/drills/2026-12-restore-drill.md`; post-restore `--check-storage` (OPS-1, `StorageConsistencyCheckTests`); platform PITR not drilled |

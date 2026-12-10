@@ -56,3 +56,42 @@ public static class Entitlements
         return new(true, "OK");
     }
 }
+
+/// <summary>
+/// Monthly document allowance (plan hypothesis PLANS-HYPOTHESIS-2026.1, pooled across the office, calendar month UTC).
+/// Policy (configurable, needs product approval before real customers):
+/// <list type="bullet">
+/// <item>KSeF synchronisation is never blocked by volume: stopping it would leave gaps in source coverage. It is counted.</item>
+/// <item>User-initiated bulk imports (manual XML, neutral ERP) are refused as a whole, never partially, when they would take the month
+///   above the allowance plus a tolerance (default 20 %). Reads, exports and every other operation are unaffected.</item>
+/// <item>Nothing is billed automatically for overage.</item>
+/// </list>
+/// </summary>
+public static class DocumentAllowance
+{
+    public const int DefaultTolerancePercent = 20;
+
+    public static long HardCap(Plan plan, int tolerancePercent)
+    {
+        if (tolerancePercent is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(tolerancePercent));
+        return plan.IncludedDocumentsPerMonth + (long)plan.IncludedDocumentsPerMonth * tolerancePercent / 100;
+    }
+
+    /// <summary>OK below 80 % of the allowance, NEAR_LIMIT from 80 %, OVER_ALLOWANCE from 100 %, IMPORTS_BLOCKED at the hard cap.</summary>
+    public static string Level(Plan plan, long used, int tolerancePercent)
+    {
+        var included = (long)plan.IncludedDocumentsPerMonth;
+        if (used >= HardCap(plan, tolerancePercent)) return "IMPORTS_BLOCKED";
+        if (used >= included) return "OVER_ALLOWANCE";
+        if (used * 10 >= included * 8) return "NEAR_LIMIT";
+        return "OK";
+    }
+
+    /// <summary>Whether an import adding <paramref name="adding"/> documents fits under the hard cap (all or nothing).</summary>
+    public static EntitlementDecision CheckImport(Plan plan, long usedBefore, long adding, int tolerancePercent)
+    {
+        if (usedBefore < 0 || adding < 0) throw new ArgumentOutOfRangeException(nameof(adding));
+        if (adding == 0) return new(true, "OK"); // nothing new (all duplicates) is never refused
+        return usedBefore + adding > HardCap(plan, tolerancePercent) ? new(false, "PLAN_DOCUMENT_LIMIT") : new(true, "OK");
+    }
+}

@@ -5,7 +5,7 @@ import { useAction } from "../components/action";
 import { Badge, DataTable, Dialog, ErrorBox, KeyValue, Notice, Page, Q, Section, Tag } from "../components/ui";
 import { useMe, useScope } from "../app/data";
 import { dateTime, integer, money } from "../lib/format";
-import { entitlementText } from "../lib/labels";
+import { documentVolumeText, entitlementText } from "../lib/labels";
 
 export default function PlansPage() {
   const { officeId } = useScope();
@@ -38,7 +38,7 @@ export default function PlansPage() {
                   <p className="price">{money(p.monthlyNetPln, "PLN")} <span className="muted">netto / mies.</span></p>
                   <ul>
                     <li>do {integer(p.maxActiveCompanies)} aktywnych firm</li>
-                    <li>{integer(p.includedDocumentsPerMonth)} dokumentów miesięcznie w cenie (przekroczenie jest raportowane, nie blokuje pracy)</li>
+                    <li>{integer(p.includedDocumentsPerMonth)} dokumentów miesięcznie w cenie (niewielkie przekroczenie jest tolerowane; synchronizacja z KSeF nie jest ograniczana)</li>
                     <li>do {integer(p.maxUsers)} użytkowników (z otwartymi zaproszeniami)</li>
                     <li>Fakturowanie: {p.billingModule ? "tak" : "nie"}</li>
                     <li>Automatyzacje: {p.automationModule ? "tak" : "nie"}</li>
@@ -79,7 +79,8 @@ function Subscription({ s }: { s: S["SubscriptionDto"] }) {
         ["Opłacone do", s.currentPeriodEnd ? dateTime(s.currentPeriodEnd) : "—"],
         ["Dostawca płatności", s.provider === "NONE" ? "brak" : s.provider],
         ["Aktywne firmy", `${integer(s.activeCompanies)} / ${integer(s.maxActiveCompanies)}`],
-        ["Dokumenty w tym miesiącu", `${integer(s.documentsThisMonth)} / ${integer(s.includedDocuments)}`],
+        ["Dokumenty w tym miesiącu", `${integer(s.documentsThisMonth)} / ${integer(s.includedDocuments)} (limit importu ${integer(s.documentImportCap)})`],
+        ["Stan limitu dokumentów", documentVolumeText(s.documentVolumeLevel, s.documentImportCap) ?? "w normie"],
         ["Użytkownicy", `${integer(s.users)} / ${integer(s.maxUsers)}`],
       ]} />
     </Section>

@@ -10402,7 +10402,9 @@
           "maxUsers",
           "writesAllowed",
           "writesReason",
-          "planCatalogVersion"
+          "planCatalogVersion",
+          "documentImportCap",
+          "documentVolumeLevel"
         ],
         "type": "object",
         "properties": {
@@ -10467,6 +10469,13 @@
             "type": "string"
           },
           "planCatalogVersion": {
+            "type": "string"
+          },
+          "documentImportCap": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "documentVolumeLevel": {
             "type": "string"
           }
         }

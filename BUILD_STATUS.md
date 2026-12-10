@@ -145,7 +145,13 @@ not yet measured on RDS/Fargate.
   10.0.2 (HIGH, GHSA-jhxf-6qff-p2jg; nuget.org flags every 10.0.x up to 10.0.15). `Directory.Packages.props` now enables
   `CentralPackageTransitivePinningEnabled` (the previous property name had no effect) and pins 10.0.16; transitive
   `Microsoft.IdentityModel.*` align from 8.19.2 to the pinned 8.23.0. Advisories will keep appearing: the CI gate is the control.
-- Monthly document volume allowance per plan: computed for display, not enforced.
+- Monthly document allowance (enforced, policy needs product approval): `DocumentAllowance` sets the hard cap at included documents
+  plus a tolerance (`Platform:DocumentOverageTolerancePercent`, default 20 %, 0–100). KSeF synchronisation is never blocked; manual
+  XML and ERP bulk imports that would cross the cap are refused as a whole (`PLAN_DOCUMENT_LIMIT`, re-checked inside the import
+  transaction under the plan-limit lock, rolled back to a savepoint so no snapshot or document stays visible); at the cap new
+  uploads get HTTP 402. No automatic overage billing. UI: banner on "Dziś" from 80 %, level and cap on "Plany"
+  (`ImportCorrectnessTests.Bulk_import_over_the_monthly_document_cap_is_refused_as_a_whole_and_usage_is_unchanged`, unit test).
+  Verified 2026-12-10: unit 158/158, integration 95/95, Vitest 33/33, E2E 7/7 (axe 0) on rebuilt images.
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
   only through SECURITY DEFINER functions); each `/api` request checks it, so a copied cookie stops working after logout, after
@@ -197,4 +203,5 @@ not yet measured on RDS/Fargate.
 
 ## Next work
 Open items in the Known gaps list (G-2 retention/erasure jobs using blob deletion,
-retention jobs, operator APIs, metrics); first CI run on GitHub; everything in `docs/release/release-checklist.md` that needs external parties.
+retention jobs, operator APIs, metrics); external audit-log anchor (G-4 residual); F-8 audit verification independent of caller RLS;
+product approval of the document-allowance tolerance; everything in `docs/release/release-checklist.md` that needs external parties.

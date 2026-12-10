@@ -5887,6 +5887,9 @@ export interface components {
             writesAllowed: boolean;
             writesReason: string;
             planCatalogVersion: string;
+            /** Format: int64 */
+            documentImportCap: number;
+            documentVolumeLevel: string;
         };
         SyncCursorDto: {
             /** Format: uuid */

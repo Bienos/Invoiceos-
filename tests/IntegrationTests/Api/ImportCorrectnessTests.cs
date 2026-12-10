@@ -42,6 +42,63 @@ public sealed class ImportCorrectnessTests(PostgresFixture pg)
             .ContinueWith(t => (t.Result.Split(':')[0], int.Parse(t.Result.Split(':')[1], System.Globalization.CultureInfo.InvariantCulture)), TaskScheduler.Default);
 
     [Fact]
+    public async Task Bulk_import_over_the_monthly_document_cap_is_refused_as_a_whole_and_usage_is_unchanged()
+    {
+        using var host = new ApiHost(pg);
+        using var c = host.NewClient();
+        var (o, co, _) = await ApiWorkflowTests.SetupAsync(c, "doc-cap@example.test");
+        var basePath = $"/api/o/{o}/c/{co}";
+        var sub = await c.GetAsync($"/api/o/{o}/subscription");
+        var cap = sub.GetProperty("documentImportCap").GetInt64();
+        Assert.Equal(sub.GetProperty("includedDocuments").GetInt64() * 120 / 100, cap); // default tolerance 20 %
+        var month = DateTime.UtcNow.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+        await pg.AdminExecAsync("""
+            INSERT INTO app.usage_monthly (tenant_id, month, documents_ingested, invoices_issued, recon_runs, active_companies)
+            VALUES (@o, @month, @used, 0, 0, 1)
+            ON CONFLICT (tenant_id, month) DO UPDATE SET documents_ingested = excluded.documents_ingested
+            """, new { o, month, used = cap - 3 });
+        Task<long> UsedAsync() => pg.AdminScalarAsync<long>("SELECT documents_ingested FROM app.usage_monthly WHERE tenant_id = @o AND month = @month", new { o, month });
+        Task<long> DocsAsync() => pg.AdminScalarAsync<long>("SELECT count(*) FROM app.documents WHERE company_id = @co", new { co });
+        static byte[] Csv(string prefix, int n)
+        {
+            var sb = new StringBuilder(ErpHeader).Append('\n');
+            for (var i = 1; i <= n; i++) sb.Append(prefix).Append(i).Append(";FV/").Append(prefix).Append(i).Append(";PLN;10,00;2026-11-05;Z\n");
+            return Encoding.UTF8.GetBytes(sb.ToString());
+        }
+
+        // 5 new documents with room for 3: the whole import fails, nothing is visible downstream, usage unchanged.
+        var tooMany = Csv("A", 5);
+        var refused = await c.UploadAsync($"{basePath}/imports", "ERP_NEUTRAL", "erp.csv", tooMany, Json(ErpManifest(tooMany, 5)));
+        await host.DrainJobsAsync();
+        var imp = await ImportAsync(c, basePath, refused);
+        Assert.Equal("FAILED", imp.GetProperty("status").GetString());
+        Assert.Equal("PLAN_DOCUMENT_LIMIT", imp.GetProperty("errorCode").GetString());
+        Assert.Equal(0, await DocsAsync());
+        Assert.Equal(0, await pg.AdminScalarAsync<long>("SELECT count(*) FROM app.source_snapshots WHERE company_id = @co AND source = 'ERP'", new { co }));
+        Assert.Equal(cap - 3, await UsedAsync());
+
+        // Exactly 3: fits, lands on the cap.
+        var three = Csv("B", 3);
+        var ok = await c.UploadAsync($"{basePath}/imports", "ERP_NEUTRAL", "erp.csv", three, Json(ErpManifest(three, 3)));
+        await host.DrainJobsAsync();
+        Assert.Equal("COMPLETED", (await ImportAsync(c, basePath, ok)).GetProperty("status").GetString());
+        Assert.Equal(3, await DocsAsync());
+        Assert.Equal(cap, await UsedAsync());
+
+        // At the cap the API refuses the next bulk upload up front (402) and says so; the subscription shows the level.
+        var one = Csv("C", 1);
+        using (var res = await c.UploadResponseAsync($"{basePath}/imports", "ERP_NEUTRAL", "erp.csv", one, Json(ErpManifest(one, 1))))
+        {
+            Assert.Equal(System.Net.HttpStatusCode.PaymentRequired, res.StatusCode);
+            Assert.Equal("PLAN_DOCUMENT_LIMIT", ApiClient.Code(JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement));
+        }
+        sub = await c.GetAsync($"/api/o/{o}/subscription");
+        Assert.Equal("IMPORTS_BLOCKED", sub.GetProperty("documentVolumeLevel").GetString());
+        // Bank statements are not documents and stay available.
+        await c.UploadAsync($"{basePath}/imports", "BANK_CSV", "wyciag.csv", Encoding.UTF8.GetBytes("x"));
+    }
+
+    [Fact]
     public async Task Erp_import_failing_mid_file_leaves_no_records_visible_downstream()
     {
         using var host = new ApiHost(pg);

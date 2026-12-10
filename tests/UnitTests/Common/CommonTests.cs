@@ -193,4 +193,21 @@ public class CommonTests
         Assert.Equal("PLAN_USER_LIMIT", Entitlements.Check(trial, Capability.Write, now, 3, usersAfterAction: 6).Reason);
         Assert.Equal("SUBSCRIPTION_NOT_ACTIVE", Entitlements.Check(expired, Capability.Write, now, 3, usersAfterAction: 6).Reason);
     }
+
+    [Fact]
+    public void Document_allowance_levels_and_all_or_nothing_import_cap()
+    {
+        var start = PlanCatalog.Get("START"); // 9000 included
+        Assert.Equal(10_800, DocumentAllowance.HardCap(start, 20));
+        Assert.Equal(9_000, DocumentAllowance.HardCap(start, 0));
+        Assert.Equal("OK", DocumentAllowance.Level(start, 7_199, 20));
+        Assert.Equal("NEAR_LIMIT", DocumentAllowance.Level(start, 7_200, 20));
+        Assert.Equal("OVER_ALLOWANCE", DocumentAllowance.Level(start, 9_000, 20));
+        Assert.Equal("IMPORTS_BLOCKED", DocumentAllowance.Level(start, 10_800, 20));
+        Assert.True(DocumentAllowance.CheckImport(start, 10_000, 800, 20).Allowed);          // lands exactly on the cap
+        Assert.Equal("PLAN_DOCUMENT_LIMIT", DocumentAllowance.CheckImport(start, 10_000, 801, 20).Reason); // one over: whole import refused
+        Assert.True(DocumentAllowance.CheckImport(start, 20_000, 0, 20).Allowed);            // nothing new (all duplicates) is never refused
+        Assert.Throws<ArgumentOutOfRangeException>(() => DocumentAllowance.HardCap(start, 101));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DocumentAllowance.CheckImport(start, -1, 1, 20));
+    }
 }

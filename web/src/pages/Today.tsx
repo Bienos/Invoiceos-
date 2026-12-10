@@ -4,7 +4,7 @@ import { api, call, type S } from "../api/client";
 import { Badge, DataTable, DemoTag, Empty, Notice, Page, Q, Section, Tag } from "../components/ui";
 import { useScope } from "../app/data";
 import { ago, dateTime, integer, money } from "../lib/format";
-import { entitlementText } from "../lib/labels";
+import { documentVolumeText, entitlementText } from "../lib/labels";
 
 const attentionPath: Record<string, string> = {
   INVOICE_UNKNOWN_OUTCOME: "billing", INVOICE_REJECTED_OR_FAILED: "billing", OFFLINE_DEADLINE: "billing", IMPORT_FAILED: "integrations",
@@ -44,6 +44,12 @@ function TodayBody({ officeId, t }: { officeId: string; t: S["TodayDto"] }) {
         <Notice tone="bad" title="Zapisy są zablokowane">
           <p>{entitlementText(sub.writesReason)}. Odczyt i eksport danych pozostają dostępne.</p>
           <Link to={`/o/${officeId}/plans`}>Przejdź do planów</Link>
+        </Notice>
+      )}
+      {documentVolumeText(sub.documentVolumeLevel, sub.documentImportCap) && (
+        <Notice tone={sub.documentVolumeLevel === "IMPORTS_BLOCKED" ? "bad" : "warn"} title="Limit dokumentów">
+          <p>{documentVolumeText(sub.documentVolumeLevel, sub.documentImportCap)}</p>
+          <Link to={`/o/${officeId}/plans`}>Plany i użycie</Link>
         </Notice>
       )}
       {todo.length > 0 && (
