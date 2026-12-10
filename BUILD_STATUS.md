@@ -18,7 +18,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP4 | API/BFF (OIDC cookie + CSRF, Dev auth for local/tests only), authz, endpoints for all modules, OpenAPI contract + drift test | done |
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
 | WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
-| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (9/9, axe 0 violations, no CSP violations; includes UI invoice issuance to the DEMO KSeF simulator and office key rotation); benchmarks measured (`docs/perf/benchmark-report.md`) |
+| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (10/10, axe 0 violations, no CSP violations; includes UI invoice issuance to the DEMO KSeF simulator, two-user four-eyes approval of a chart of accounts and rule set, and office key rotation); benchmarks measured (`docs/perf/benchmark-report.md`) |
 | WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI runs on GitHub on every push: all 11 jobs green in run 48511274340 (commit 40bedc1, 2026-12-10; audit anchoring) — .NET build/unit/integration, web, CodeQL ×2, Terraform, secret/vuln/IaC scan + SBOM, 5 container image builds with Trivy gate (earlier runs failed that gate on glibc CVE-2026-136270, fixed by applying Ubuntu security updates in the runtime stage); `infra/aws` Terraform validated + `terraform test` 9/9 (mocked provider, never applied); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
 
 ## Verified results (exact commands)
@@ -209,6 +209,11 @@ not yet measured on RDS/Fargate.
   one line, FA(3)/XSD validation (server amounts 300,00 / 69,00 / 369,00), approval of the exact version, send, worker-driven
   acceptance by the DEMO simulator, attempt row "Przyjęta", UPO link, XML `P_15` = 369.00. Found while writing it: a failed
   validation (e.g. SELLER_ADDRESS_MISSING) was only a transient toast on the invoice page; it now stays as an error box.
+- E2E four-eyes step (2026-12-10): the owner uploads a synthetic chart of accounts and submits it; the approval dialog refuses
+  the author ("To Twój wniosek", Zatwierdź disabled); the owner invites `weryfikator@example.test` as Reviewer with only
+  "Odczyt dokumentów" + "Zatwierdzanie reguł" in this company; the reviewer signs in (password + TOTP) in a separate browser
+  context, accepts the invitation link and approves the chart; the owner drafts a rule set over the approved accounts
+  (402/221 Dr, 202 Cr), runs the historical simulation and submits; the reviewer approves it and it shows "Tryb cienia".
 - S3 blob store (G-2, 2026-12-10): `S3BlobStore` selected by `Platform:BlobBucket` (optional prefix, SSE-KMS key); write-once with
   If-None-Match, SHA-256 checksum, missing blob = FileNotFound (so readers racing a re-encryption follow the object), idempotent delete,
   prefix listing for the storage check. `S3BlobStoreTests` (2, LocalStack): contract, plus encrypted round trip, key retirement and

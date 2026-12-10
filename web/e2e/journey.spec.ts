@@ -12,6 +12,7 @@ import { a11yFindings, checkA11y, watchCsp } from "./support/guards";
  */
 
 const OWNER = { email: "wlasciciel@example.test", totpSecret: "synthetic-totp-owner-0001" };
+const REVIEWER = { email: "weryfikator@example.test", totpSecret: "synthetic-totp-reviewer-001" };
 const PASSWORD = "Synthetic-Local-Only-1!";
 const RUN = `${Date.now().toString(36).toUpperCase()}`;
 const COMPANY_NAME = `Firma DEMO E2E ${RUN}`;
@@ -29,6 +30,27 @@ let erpRows: ErpRow[] = [];
 
 const nav = (name: string) => page.getByRole("navigation", { name: "Sekcje" }).getByRole("link", { name, exact: true });
 const toast = () => page.locator(".toasts[role=status]");
+
+/** Password + TOTP at the local Keycloak, starting from the app's login page. */
+async function keycloakLogin(p: Page, user: { email: string; totpSecret: string }) {
+  await p.getByRole("link", { name: "Zaloguj się" }).click();
+  await p.waitForURL((u) => u.host === "localhost:8081" && u.pathname.startsWith("/realms/invoiceos-local/"));
+  await p.locator("#username").fill(user.email);
+  await p.locator("#password").fill(PASSWORD);
+  await p.locator("#kc-login").click();
+  const otp = p.locator("#otp");
+  await expect(otp, "Keycloak should ask for the TOTP code after the password").toBeVisible();
+  // Wait for a fresh 30 s window: a code is single-use per window and failures trigger brute-force lockout.
+  await otp.fill(await freshTotp(user.totpSecret));
+  await p.locator("#kc-login").click();
+}
+
+/** Signs a second user in within its own browser context and waits until the app has loaded. */
+async function signIn(p: Page, user: { email: string; totpSecret: string }) {
+  await p.goto("/login");
+  await keycloakLogin(p, user);
+  await p.waitForURL((u) => u.host !== "localhost:8081" && !u.pathname.startsWith("/login") && !u.pathname.startsWith("/api/"), { timeout: 30_000 });
+}
 
 async function reload() {
   await csp.collectDomViolations();
@@ -64,16 +86,7 @@ test("1. auth: unauthenticated app redirects to login; owner signs in with passw
   await expect(page.getByRole("heading", { name: "Logowanie do InvoiceOS", level: 1 })).toBeVisible();
   await checkA11y(page, "login", testInfo);
 
-  await page.getByRole("link", { name: "Zaloguj się" }).click();
-  await page.waitForURL((u) => u.host === "localhost:8081" && u.pathname.startsWith("/realms/invoiceos-local/"));
-  await page.locator("#username").fill(OWNER.email);
-  await page.locator("#password").fill(PASSWORD);
-  await page.locator("#kc-login").click();
-  const otp = page.locator("#otp");
-  await expect(otp, "Keycloak should ask for the TOTP code after the password").toBeVisible();
-  // Wait for a fresh 30 s window: a code is single-use per window and failures trigger brute-force lockout.
-  await otp.fill(await freshTotp(OWNER.totpSecret));
-  await page.locator("#kc-login").click();
+  await keycloakLogin(page, OWNER);
 
   const app = new URL(baseURL!);
   await page.waitForURL((u) => u.host === app.host && !u.pathname.startsWith("/api/"), { timeout: 30_000 });
@@ -435,6 +448,95 @@ test("6b. billing: series, customer, draft, FA(3) validation, approval of the ex
   expect(xml.ok()).toBeTruthy();
   expect(await xml.text()).toContain("<P_15>369.00</P_15>");
   await checkA11y(page, "invoice-accepted", testInfo);
+});
+
+test("6c. four-eyes: chart of accounts and a rule set are submitted by the owner and approved by an invited reviewer", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const testInfo = test.info();
+  // Chart of accounts (synthetic codes), submitted for approval.
+  await nav("Księgowość").click();
+  await page.getByRole("tab", { name: "Plan kont" }).click();
+  const chartCsv = "konto;nazwa\n402;Usługi obce DEMO\n221;VAT naliczony DEMO\n202;Rozrachunki z dostawcami DEMO\n";
+  await page.getByLabel("Plik CSV").setInputFiles({ name: `plan-${RUN}.csv`, mimeType: "text/csv", buffer: Buffer.from(chartCsv, "utf8") });
+  await page.getByRole("button", { name: "Wczytaj", exact: true }).click();
+  await expect(toast()).toContainText("Wczytano wersję roboczą planu kont.");
+  await page.getByRole("dialog", { name: "Plan kont" }).getByRole("button", { name: /Zamknij/ }).first().click();
+  await page.getByRole("table", { name: "Wersje planu kont" }).getByRole("button", { name: "Wyślij do zatwierdzenia" }).click();
+  await expect(toast()).toContainText("Wysłano do zatwierdzenia");
+
+  // The author cannot approve their own request.
+  await nav("Automatyzacje").click();
+  await page.getByRole("tab", { name: "Wnioski" }).click();
+  await page.getByRole("table", { name: "Wnioski o zatwierdzenie" }).getByRole("button", { name: "Przejrzyj" }).first().click();
+  const own = page.getByRole("dialog", { name: "Wniosek: Plan kont" });
+  await expect(own.getByText("To Twój wniosek — musi go rozpatrzyć inna osoba.")).toBeVisible();
+  await expect(own.getByRole("button", { name: "Zatwierdź" })).toBeDisabled();
+  await own.getByRole("button", { name: "Zamknij" }).first().click();
+
+  // Invite the synthetic reviewer with approval rights in this company only.
+  await nav("Bezpieczeństwo").click();
+  await page.getByRole("tab", { name: "Zaproszenia" }).click();
+  await page.getByLabel("E-mail").fill(REVIEWER.email);
+  await page.getByLabel("Rola").selectOption("Reviewer");
+  const grant = page.locator(".card:not(:has(.card))").filter({ has: page.getByText(COMPANY_NAME, { exact: true }) });
+  await grant.getByLabel("Odczyt dokumentów").check();
+  await grant.getByLabel("Zatwierdzanie reguł").check();
+  await page.getByRole("button", { name: "Utwórz zaproszenie" }).click();
+  await expect(toast()).toContainText("Utworzono zaproszenie.");
+  const inviteLink = await page.getByLabel("Link zaproszenia").inputValue();
+  expect(inviteLink).toMatch(/\/invite#token=/);
+
+  const reviewerContext = await browser.newContext();
+  const reviewer = await reviewerContext.newPage();
+  try {
+    await signIn(reviewer, REVIEWER);
+    await reviewer.goto(inviteLink);
+    await reviewer.getByRole("button", { name: "Przyjmij zaproszenie" }).click();
+    await expect(reviewer).toHaveURL(new RegExp(`/o/${officeId}/today`));
+    const approveFirstPending = async (subject: string) => {
+      await reviewer.goto(`/o/${officeId}/c/${companyId}/automations`);
+      await reviewer.getByRole("tab", { name: "Wnioski" }).click();
+      const row = reviewer.getByRole("table", { name: "Wnioski o zatwierdzenie" }).getByRole("row").filter({ hasText: subject }).first();
+      await row.getByRole("button", { name: "Przejrzyj" }).click();
+      const dlg = reviewer.getByRole("dialog", { name: `Wniosek: ${subject}` });
+      await dlg.getByLabel("Komentarz do decyzji").fill("Sprawdzone w E2E (dane syntetyczne).");
+      await dlg.getByRole("button", { name: "Zatwierdź" }).click();
+      await expect(reviewer.locator(".toasts[role=status]")).toContainText("Zatwierdzono.");
+    };
+    await approveFirstPending("Plan kont");
+
+    // Owner: a rule set over the approved chart → save, simulate, submit.
+    await nav("Automatyzacje").click();
+    await page.getByRole("tab", { name: "Zestawy reguł" }).click();
+    await page.getByRole("button", { name: "Nowa wersja reguł" }).click();
+    const editor = page.getByRole("dialog", { name: "Nowa wersja reguł" });
+    await editor.getByLabel("Nazwa", { exact: true }).fill("Usługi obce DEMO");
+    for (const [i, account] of [[1, "402"], [2, "221"], [3, "202"]] as const) await editor.getByLabel(`Konto linii ${i}`).fill(account);
+    await editor.getByRole("button", { name: "Zapisz wersję roboczą" }).click();
+    await expect(toast()).toContainText("Zapisano wersję roboczą.");
+    await page.getByRole("table", { name: "Wersje zestawu reguł" }).getByRole("button", { name: "Otwórz" }).first().click();
+    const rs = page.getByRole("dialog", { name: "Zestaw reguł" });
+    await rs.getByRole("button", { name: "Uruchom symulację" }).click();
+    await expect(toast()).toContainText(/Symulacja: \d+ dokumentów/);
+    await expect(rs.getByRole("button", { name: "Wyślij do zatwierdzenia" })).toBeEnabled();
+    await rs.getByLabel("Uzasadnienie").first().fill("Pierwsza wersja reguł (E2E).");
+    await rs.getByRole("button", { name: "Wyślij do zatwierdzenia" }).click();
+    await expect(toast()).toContainText("Wysłano do zatwierdzenia przez drugą osobę.");
+    await checkA11y(page, "rule-set", testInfo);
+    await rs.getByRole("button", { name: /Zamknij/ }).first().click();
+
+    await approveFirstPending("Zestaw reguł dekretacji");
+    await checkA11y(reviewer, "approvals-reviewer", testInfo);
+
+    // Approved in shadow mode (the default): proposals without effects.
+    await expect(async () => {
+      await reload();
+      await page.getByRole("tab", { name: "Zestawy reguł" }).click();
+      await expect(page.getByRole("table", { name: "Wersje zestawu reguł" }).getByRole("row").nth(1)).toContainText("Tryb cienia", { timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
+  } finally {
+    await reviewerContext.close();
+  }
 });
 
 test("6a. security: the owner rotates the office data key; existing files stay readable", async () => {
