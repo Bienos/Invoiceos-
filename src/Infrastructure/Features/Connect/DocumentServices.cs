@@ -27,6 +27,15 @@ public sealed record RelatedFinding(Guid Id, string Code, string Severity, strin
 public sealed record RelatedPayment(Guid LinkId, Guid TransactionId, DateOnly BookingDate, decimal AllocatedAmount, string Currency, string Status);
 public sealed record RelatedPosting(Guid Id, string Mode, string Outcome, string Status, string? RuleKey);
 
+/// <summary>Read-only visualization of a stored document built only from normalized fields (no invented data). Each value keeps its
+/// provenance status; DERIVED values are computed by InvoiceOS and labelled as such; INVALID never exposes the raw source text.</summary>
+public sealed record VisValue(string? Value, string Status, string? SourcePath);
+public sealed record VisLine(int LineNo, VisValue Description, VisValue Quantity, VisValue UnitNetPrice, VisValue NetAmount, VisValue VatRate, bool BeforeCorrection);
+public sealed record DocumentVisualization(Guid Id, string Source, string Direction, bool IsDemo, string SchemaVersion, string ParserVersion, string OriginalSha256,
+    VisValue KsefNumber, VisValue InvoiceNumber, VisValue DocumentType, VisValue IssuerName, VisValue IssuerNip, VisValue BuyerName, VisValue BuyerNip,
+    VisValue IssueDate, VisValue SaleDate, VisValue Currency, VisValue NetTotal, VisValue VatTotal, VisValue GrossTotal,
+    IReadOnlyList<VisLine> Lines, IReadOnlyList<string> CorrectedKsefNumbers, IReadOnlyList<string> CorrectedInvoiceNumbers, int ValidationIssues);
+
 public sealed record ImportJobDto(Guid Id, string Kind, string Status, long? RowsRead, long? RowsAccepted, long? RowsRejected, string Rejections, string? ErrorCode,
     Guid? SnapshotId, DateTimeOffset CreatedAt, DateTimeOffset? FinishedAt);
 public sealed record SnapshotDto(Guid Id, string Source, DateOnly? PeriodFrom, DateOnly? PeriodTo, string[] Directions, string[] PostingStates, string CoverageStatus,
@@ -111,6 +120,37 @@ public sealed class DocumentService(ObjectStorage storage)
         return new DocumentDetail(page with { OpenFindings = findings.Count(f => f.ReviewStatus is "OPEN" or "IN_REVIEW" or "REOPENED") }, meta.SchemaVersion, meta.ParserVersion,
             meta.Normalized, meta.OriginalObjectId, Convert.ToHexStringLower(meta.Sha), meta.Size, meta.SnapshotId, meta.Coverage, meta.Reason, findings, payments, postings);
     }
+
+    public async Task<DocumentVisualization> VisualizationAsync(DbSession s, Guid companyId, Guid id)
+    {
+        s.Context.Require(companyId, Permission.DocumentsRead);
+        var row = await s.QuerySingleOrDefaultAsync<(Guid Id, string Source, string Direction, bool IsDemo, string Normalized, byte[] Sha)>(
+            "SELECT id, source, direction, is_demo, normalized::text, original_sha256 FROM app.documents WHERE company_id = @companyId AND id = @id",
+            new { companyId, id });
+        if (row.Id == Guid.Empty) throw AppException.NotFound("Dokument");
+        var d = DocumentWriter.Deserialize(row.Normalized) ?? throw new InvalidOperationException("normalized document unreadable");
+        return new DocumentVisualization(row.Id, row.Source, row.Direction, row.IsDemo, d.SchemaVersion, d.ParserVersion, Convert.ToHexStringLower(row.Sha),
+            V(d.KsefNumber), V(d.InvoiceNumber), V(d.DocumentType), V(d.IssuerName), V(d.IssuerNip), V(d.BuyerName), V(d.BuyerNip),
+            V(d.IssueDate), V(d.SaleDate), V(d.Currency), V(d.NetTotalDerived, derived: true), V(d.VatTotalDerived, derived: true), V(d.GrossTotal),
+            d.Lines.OrderBy(l => l.LineNo).Select(l => new VisLine(l.LineNo, V(l.Description), V(l.Quantity), V(l.UnitNetPrice), V(l.NetAmount), V(l.VatRate), l.BeforeCorrection)).ToList(),
+            d.CorrectedKsefNumbers, d.CorrectedInvoiceNumbers, d.Issues.Count);
+    }
+
+    internal static VisValue V<T>(FieldValue<T> f, bool derived = false) => f.Status switch
+    {
+        FieldStatus.Present => new VisValue(Format(f.Value), derived ? "DERIVED" : "PRESENT", f.SourcePath),
+        FieldStatus.Invalid => new VisValue(null, "INVALID", f.SourcePath),
+        FieldStatus.NotApplicable => new VisValue(null, "NOT_APPLICABLE", f.SourcePath),
+        _ => new VisValue(null, "MISSING", f.SourcePath),
+    };
+
+    private static string? Format<T>(T? v) => v switch
+    {
+        null => null,
+        decimal m => m.ToString(CultureInfo.InvariantCulture),
+        DateOnly dt => dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        _ => Convert.ToString(v, CultureInfo.InvariantCulture),
+    };
 
     /// <summary>Authorized download of the immutable original (export permission), audited.</summary>
     public async Task<(StoredObject Meta, string FileName)> DownloadOriginalAsync(DbSession s, Guid companyId, Guid id, Stream output)

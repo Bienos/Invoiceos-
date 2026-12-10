@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { MISSING, ago, date, integer, money, monthBounds, parseDecimal, shortHash } from "./format";
+import { MISSING, ago, date, decimalText, integer, money, monthBounds, parseDecimal, shortHash } from "./format";
 
 const plain = (s: string) => s.replace(/\s/g, " ");
+
+describe("decimalText", () => {
+  it("formats exact decimal strings without floating point and never turns missing into zero", () => {
+    expect(decimalText("1234567.5", 2)).toBe("1\u00a0234\u00a0567,50");
+    expect(decimalText("12345678901234567.89", 2)).toBe("12\u00a0345\u00a0678\u00a0901\u00a0234\u00a0567,89");
+    expect(decimalText("-40", 2)).toBe("−40,00");
+    expect(decimalText("1.125")).toBe("1,125");
+    expect(decimalText(null)).toBe("brak");
+    expect(decimalText("abc")).toBe("abc");
+  });
+});
 
 describe("money", () => {
   it("shows missing amounts as 'brak', never as zero", () => {

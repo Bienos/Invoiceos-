@@ -1203,6 +1203,54 @@
         }
       }
     },
+    "/api/o/{officeId}/c/{companyId}/documents/{id}/visualization": {
+      "get": {
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "officeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "companyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentVisualization"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/o/{officeId}/c/{companyId}/documents/{id}/original": {
       "get": {
         "tags": [
@@ -7414,6 +7462,120 @@
           }
         }
       },
+      "DocumentVisualization": {
+        "required": [
+          "id",
+          "source",
+          "direction",
+          "isDemo",
+          "schemaVersion",
+          "parserVersion",
+          "originalSha256",
+          "ksefNumber",
+          "invoiceNumber",
+          "documentType",
+          "issuerName",
+          "issuerNip",
+          "buyerName",
+          "buyerNip",
+          "issueDate",
+          "saleDate",
+          "currency",
+          "netTotal",
+          "vatTotal",
+          "grossTotal",
+          "lines",
+          "correctedKsefNumbers",
+          "correctedInvoiceNumbers",
+          "validationIssues"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "isDemo": {
+            "type": "boolean"
+          },
+          "schemaVersion": {
+            "type": "string"
+          },
+          "parserVersion": {
+            "type": "string"
+          },
+          "originalSha256": {
+            "type": "string"
+          },
+          "ksefNumber": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "invoiceNumber": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "documentType": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "issuerName": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "issuerNip": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "buyerName": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "buyerNip": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "issueDate": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "saleDate": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "netTotal": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "vatTotal": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "grossTotal": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisLine"
+            }
+          },
+          "correctedKsefNumbers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "correctedInvoiceNumbers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "validationIssues": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "ErpExportDto": {
         "required": [
           "id",
@@ -10521,6 +10683,67 @@
           "rowVersion": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "VisLine": {
+        "required": [
+          "lineNo",
+          "description",
+          "quantity",
+          "unitNetPrice",
+          "netAmount",
+          "vatRate",
+          "beforeCorrection"
+        ],
+        "type": "object",
+        "properties": {
+          "lineNo": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "description": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "quantity": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "unitNetPrice": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "netAmount": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "vatRate": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "beforeCorrection": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VisValue": {
+        "required": [
+          "value",
+          "status",
+          "sourcePath"
+        ],
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "sourcePath": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

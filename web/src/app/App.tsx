@@ -8,6 +8,7 @@ import { LoginPage, OnboardingPage, AcceptInvitePage, CompanyPicker, NotFound } 
 const TodayPage = lazy(() => import("../pages/Today"));
 const ExceptionsPage = lazy(() => import("../pages/Exceptions"));
 const FindingPage = lazy(() => import("../pages/Finding"));
+const VisualizationPage = lazy(() => import("../pages/Visualization"));
 const CompaniesPage = lazy(() => import("../pages/Companies"));
 const DocumentsPage = lazy(() => import("../pages/Documents"));
 const DocumentPage = lazy(() => import("../pages/Document"));
@@ -78,6 +79,7 @@ export function App() {
             <Route index element={<Navigate to="documents" replace />} />
             <Route path="documents" element={<S><DocumentsPage /></S>} />
             <Route path="documents/:documentId" element={<S><DocumentPage /></S>} />
+            <Route path="documents/:documentId/visualization" element={<S><VisualizationPage /></S>} />
             <Route path="reconciliation" element={<S><ReconciliationPage /></S>} />
             <Route path="accounting" element={<S><AccountingPage /></S>} />
             <Route path="billing" element={<S><BillingPage /></S>} />

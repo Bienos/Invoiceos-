@@ -235,8 +235,29 @@ details > summary { cursor: pointer; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 
+/* Document visualization (printable; "Drukuj / zapisz jako PDF" uses the browser's print dialog). */
+.vis-sheet { display: grid; gap: 1rem; background: var(--surface, #fff); padding: 1.25rem; border: 1px solid var(--border); border-radius: 8px; }
+.vis-head { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.vis-head h2 { margin: 0 0 .25rem; }
+.vis-head p { margin: .15rem 0; }
+.vis-dates, .vis-totals { display: grid; grid-template-columns: auto auto; gap: .2rem 1rem; margin: 0; align-content: start; }
+.vis-dates dt, .vis-totals dt { color: var(--muted); }
+.vis-dates dd, .vis-totals dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.vis-totals { justify-self: end; }
+.vis-parties { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.vis-parties h3 { margin: 0 0 .25rem; font-size: 1rem; }
+.vis-parties p { margin: .1rem 0; }
+.vis-lines { width: 100%; border-collapse: collapse; }
+.vis-lines caption { text-align: left; font-weight: 600; padding-bottom: .35rem; }
+.vis-lines th, .vis-lines td { border-bottom: 1px solid var(--border); padding: .35rem .5rem; text-align: left; vertical-align: top; }
+.vis-lines .num { text-align: right; font-variant-numeric: tabular-nums; }
+.vis-missing { font-style: italic; color: var(--muted); }
+.vis-foot { font-size: .85rem; margin: 0; }
+
 @media print {
   .topbar, .sidenav, .skip, .toasts, .actions, .filters, .toolbar { display: none !important; }
+  .vis-sheet { border: 0; padding: 0; }
+  .vis-lines tr { break-inside: avoid; }
   .shell { display: block; }
   .card { box-shadow: none; break-inside: avoid; }
 }

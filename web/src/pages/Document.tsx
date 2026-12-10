@@ -23,7 +23,7 @@ function DocumentView({ officeId, companyId, d }: { officeId: string; companyId:
   const base = `/o/${officeId}/c/${companyId}`;
   return (
     <Page title={`${s.invoiceNumber ?? "Dokument bez numeru"}`} description={<>{sourceLabels[s.source] ?? s.source} · {directionLabels[s.direction] ?? s.direction} · wczytano {dateTime(s.ingestedAt)} {s.isDemo && <DemoTag />}</>}
-      actions={<Link to={`${base}/documents`}>← Dokumenty</Link>}>
+      actions={<><Link to={`${base}/documents`}>← Dokumenty</Link><Link to={`${base}/documents/${s.id}/visualization`}>Wizualizacja / PDF</Link></>}>
       {d.snapshotCoverage !== "COMPLETE" && (
         <Notice tone="warn" title="Zrzut źródła nie jest kompletny">
           Pokrycie: {label("coverage", d.snapshotCoverage)[0]}{d.snapshotCoverageReason ? ` (${d.snapshotCoverageReason})` : ""}. Wnioski o brakach w tym okresie są niepewne.

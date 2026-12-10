@@ -19,6 +19,8 @@ public static class ConnectEndpoints
             u.Run(officeId, s => svc.ListAsync(s, companyId, q), ct));
         docs.MapGet("/documents/{id:guid}", (Guid officeId, Guid companyId, Guid id, RequestScope u, DocumentService svc, CancellationToken ct) =>
             u.Run(officeId, s => svc.GetAsync(s, companyId, id), ct));
+        docs.MapGet("/documents/{id:guid}/visualization", (Guid officeId, Guid companyId, Guid id, RequestScope u, DocumentService svc, CancellationToken ct) =>
+            u.Run(officeId, s => svc.VisualizationAsync(s, companyId, id), ct));
         docs.MapGet("/documents/{id:guid}/original", (Guid officeId, Guid companyId, Guid id, RequestScope u, DocumentService svc, CancellationToken ct) =>
             u.Download(officeId, async (s, output) =>
             {

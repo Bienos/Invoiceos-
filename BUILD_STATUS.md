@@ -24,7 +24,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 ## Verified results (exact commands)
 ```
 dotnet build InvoiceOS.sln              # 0 errors (analyzers as errors)
-cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 157, Errors: 0, Failed: 0, Skipped: 0 (2026-12-10, key-rotation commit)
+cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 157, Errors: 0, Failed: 0, Skipped: 0 (2026-12-10, visualization commit)
 ```
 Covered by these tests:
 - FA(3) builder: generated XML for VAT 23%, multi-rate + zw, correction (KOR, by difference with StanPrzed) validates against the official `schemat_FA(3)_v1-0E.xsd` (offline, no network resolution); deterministic hash; official SDK sample validates.
@@ -37,9 +37,9 @@ Covered by these tests:
 
 Web and end-to-end (2026-12-09, commit after fbd8b63):
 ```
-cd web && npm run typecheck && npm run lint && npx vitest run   # typecheck + lint clean; Vitest 4 files, 32 tests passed
+cd web && npm run typecheck && npm run lint && npx vitest run   # typecheck + lint clean; Vitest 4 files, 33 tests passed (2026-12-10)
 docker compose -f infra/local/compose.yaml up -d                 # all 20 migrations applied by the migrator service
-cd web && npx playwright test                                    # 7 passed (54 s, re-run after migration 0027, migrator/api/worker images rebuilt, 2026-12-10): auth+TOTP, onboarding, DEMO sync, ERP import, Guard, audit, CSP; axe violations 0
+cd web && npx playwright test                                    # 7 passed (39 s, with the visualization step, api image rebuilt, 2026-12-10): auth+TOTP, onboarding, DEMO sync, ERP import, Guard, audit, CSP; axe violations 0
 ```
 Behind the sandbox's TLS-intercepting proxy, `compose build` cannot restore NuGet packages; images were built with
 `docker build --network host --secret id=build_ca,src=<proxy CA bundle> --build-arg HTTPS_PROXY=… -f deploy/Dockerfile --target <t> -t invoiceos/<t>:local .`
@@ -48,7 +48,7 @@ returned 500; Keycloak now has a readiness healthcheck and the API waits for it.
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 90, Errors: 0, Failed: 0, Skipped: 0, 51 s (Testcontainers PostgreSQL 17, 2026-12-10, key-rotation commit)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 91, Errors: 0, Failed: 0, Skipped: 0, 55 s (Testcontainers PostgreSQL 17, 2026-12-10, visualization commit)
 # AWS credentials present in the sandbox environment are never used: tests and terraform run with AWS_* variables unset.
 # gateway flow class repeated 3x: 7/7 each run
 ```
@@ -129,7 +129,12 @@ not yet measured on RDS/Fargate.
   Reproduced in isolation: chunks 1.6 → 10.5 s before, ≈ 0.6 s after.
 
 ## Known gaps (truthful dispositions, not done)
-- PDF visualization of invoices: not implemented.
+- Document visualization (DROP-ONE §2): `GET /api/o/{o}/c/{c}/documents/{id}/visualization` returns only stored normalized fields,
+  each with its provenance status (PRESENT / MISSING / INVALID / NOT_APPLICABLE / DERIVED; invalid raw text is never exposed). The
+  web page "Wizualizacja / PDF" renders it with print CSS; "Drukuj / zapisz jako PDF" uses the browser's print dialog (no server-side
+  PDF library). It is labelled as not being the invoice nor the MF visualization and omits fields the parser does not read
+  (addresses, payment terms, annotations), so it is not a complete FA(3) visualization. No KOD I on received documents.
+  Tests: `DocumentVisualizationTests`, Vitest `decimalText`, E2E step 3 (page, axe, Chromium `page.pdf` produces a PDF).
 - Monthly document volume allowance per plan: computed for display, not enforced.
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable

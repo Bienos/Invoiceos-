@@ -71,3 +71,13 @@ export function parseDecimal(input: string): number | null {
 export function shortHash(h: string | null | undefined): string {
   return h ? `${h.slice(0, 12)}…` : MISSING;
 }
+
+/** Exact decimal text (as sent by the server, e.g. "-1234.5") in Polish notation without converting through floating point. */
+export function decimalText(v: string | null | undefined, minFraction = 0): string {
+  if (v === null || v === undefined) return MISSING;
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(v);
+  if (!m) return v;
+  const int = (m[2] ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const frac = (m[3] ?? "").padEnd(minFraction, "0");
+  return `${m[1] ? "−" : ""}${int}${frac ? `,${frac}` : ""}`;
+}

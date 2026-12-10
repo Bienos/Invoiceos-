@@ -1260,6 +1260,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/o/{officeId}/c/{companyId}/documents/{id}/visualization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    officeId: string;
+                    companyId: string;
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DocumentVisualization"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/o/{officeId}/c/{companyId}/documents/{id}/original": {
         parameters: {
             query?: never;
@@ -5048,6 +5087,34 @@ export interface components {
             /** Format: int32 */
             openFindings: number;
         };
+        DocumentVisualization: {
+            /** Format: uuid */
+            id: string;
+            source: string;
+            direction: string;
+            isDemo: boolean;
+            schemaVersion: string;
+            parserVersion: string;
+            originalSha256: string;
+            ksefNumber: components["schemas"]["VisValue"];
+            invoiceNumber: components["schemas"]["VisValue"];
+            documentType: components["schemas"]["VisValue"];
+            issuerName: components["schemas"]["VisValue"];
+            issuerNip: components["schemas"]["VisValue"];
+            buyerName: components["schemas"]["VisValue"];
+            buyerNip: components["schemas"]["VisValue"];
+            issueDate: components["schemas"]["VisValue"];
+            saleDate: components["schemas"]["VisValue"];
+            currency: components["schemas"]["VisValue"];
+            netTotal: components["schemas"]["VisValue"];
+            vatTotal: components["schemas"]["VisValue"];
+            grossTotal: components["schemas"]["VisValue"];
+            lines: components["schemas"]["VisLine"][];
+            correctedKsefNumbers: string[];
+            correctedInvoiceNumbers: string[];
+            /** Format: int32 */
+            validationIssues: number;
+        };
         ErpExportDto: {
             /** Format: uuid */
             id: string;
@@ -5874,6 +5941,21 @@ export interface components {
         VersionResponse: {
             /** Format: int32 */
             rowVersion: number;
+        };
+        VisLine: {
+            /** Format: int32 */
+            lineNo: number;
+            description: components["schemas"]["VisValue"];
+            quantity: components["schemas"]["VisValue"];
+            unitNetPrice: components["schemas"]["VisValue"];
+            netAmount: components["schemas"]["VisValue"];
+            vatRate: components["schemas"]["VisValue"];
+            beforeCorrection: boolean;
+        };
+        VisValue: {
+            value: null | string;
+            status: string;
+            sourcePath: null | string;
         };
         WebhookResponse: {
             result: string;

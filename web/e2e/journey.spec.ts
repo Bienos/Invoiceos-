@@ -186,6 +186,16 @@ test("3. connect: DEMO KSeF read connection, sync, synthetic documents listed wi
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(page.getByText("DEMO", { exact: true }).first()).toBeVisible();
   await checkA11y(page, "document-detail", testInfo);
+
+  // Visualization: built only from source fields, labelled as not being the invoice, printable.
+  await page.getByRole("link", { name: "Wizualizacja / PDF" }).click();
+  await expect(page).toHaveURL(new RegExp(`/documents/${UUID}/visualization$`));
+  await expect(page.getByText("To jest wizualizacja, nie faktura")).toBeVisible();
+  await expect(page.getByRole("table", { name: /Pozycje/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Drukuj / zapisz jako PDF" })).toBeVisible();
+  await checkA11y(page, "document-visualization", testInfo);
+  const pdf = await page.pdf({ format: "A4" });
+  expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
 });
 
 test("4. import: neutral ERP v1 package (CSV + manifest) uploaded through the UI", async () => {
