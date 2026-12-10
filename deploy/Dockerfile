@@ -6,7 +6,7 @@
 #   docker build --network host --secret id=build_ca,src=/path/ca.crt --build-arg HTTPS_PROXY=... -f deploy/Dockerfile --target api .
 ARG NODE_IMAGE=public.ecr.aws/docker/library/node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694
 ARG SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff
-ARG RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:10.0@sha256:446dbac5f41166b69462c29c109999b5bfc893993c4fe112cfe4a25e953272c5
+ARG RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7
 
 # ---------- SPA (same-origin, served by the API) ----------
 FROM ${NODE_IMAGE} AS web
@@ -48,6 +48,9 @@ RUN case "${TARGETARCH:-amd64}" in arm64) keep=linux-arm64 ;; amd64) keep=linux-
 FROM ${RUNTIME_IMAGE} AS runtime
 ENV ASPNETCORE_HTTP_PORTS=8080 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_gcServer=0
 WORKDIR /app
+# Apply Ubuntu security updates published after the base image was built (CI's Trivy gate fails on fixed HIGH/CRITICAL OS
+# vulnerabilities, e.g. glibc CVE-2026-136270 fixed in 2.39-0ubuntu8.13 while the upstream image still ships 8.12).
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 # Writable data directory (local encrypted blob volume); everything else stays read-only for the app user.
 RUN mkdir -p /data/blobs && chown $APP_UID /data/blobs
 # Non-root user shipped with the official .NET images.
