@@ -243,9 +243,21 @@ public sealed class OfficeService(Db db, TenantKeyRing keys, TimeProvider time, 
         await s.AuditAsync(on ? "security.office_kill_switch_on" : "security.office_kill_switch_off", "office", s.Context.TenantId.ToString(), null);
     }
 
+    /// <summary>Tenant data-key rotation (runbook §5.3): new objects use a new key; existing objects keep theirs (now decrypt-only).</summary>
+    public async Task<DataKeyRotated> RotateDataKeyAsync(DbSession s)
+    {
+        s.Context.RequireOffice(Permission.OfficeSecurityManage);
+        var (wrapped, masterRef) = await keys.NewWrappedKeyAsync(s.Context.TenantId, s.Ct);
+        var keyId = await s.ExecuteScalarAsync<Guid>("SELECT app.rotate_tenant_key(@wrapped, @masterRef)", new { wrapped, masterRef });
+        var decryptOnly = await s.ExecuteScalarAsync<int>("SELECT count(*)::int FROM app.tenant_keys WHERE tenant_id = app.tenant_id() AND status = 'DECRYPT_ONLY'");
+        await s.AuditAsync("security.data_key_rotated", "office", s.Context.TenantId.ToString(), null, new { keyId });
+        return new DataKeyRotated(keyId, decryptOnly);
+    }
+
     internal static string? Trim(string? v, int max) => v is null ? null : (v.Length > max ? v[..max] : v).Trim();
 }
 
+public sealed record DataKeyRotated(Guid ActiveKeyId, int DecryptOnlyKeys);
 public sealed record CompanyDto(Guid Id, string Name, string Nip, bool IsDemo, bool KillSwitch, DateTimeOffset CreatedAt, bool Granted, long Permissions,
     int OpenFindings, DateTimeOffset? LastKsefSync, string KsefCoverage);
 public sealed record CompanySettingsDto(decimal ReconAmountTolerance, bool ReconRequirePosted, bool AutomationEnabled, decimal AutomationMaxGross,

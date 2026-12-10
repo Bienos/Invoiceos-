@@ -9,6 +9,7 @@ using InvoiceOS.Infrastructure.Features.Connect;
 using InvoiceOS.Infrastructure.Features.Guard;
 using InvoiceOS.Infrastructure.Features.Platform;
 using InvoiceOS.Infrastructure.Gateways;
+using InvoiceOS.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 
@@ -227,7 +228,7 @@ public sealed class JobRunner(
 /// <summary>Queue health snapshot (counts only).</summary>
 public sealed record JobBacklog(long Ready, long Deferred, long Running, long Dead24h, long OldestReadySeconds);
 
-public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs, RetentionPolicy retention, ILogger<JobScheduler> log)
+public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs, RetentionPolicy retention, ILogger<JobScheduler> log, MasterKeyRewrapper? rewrapper = null)
 {
     /// <summary>Event id of the backlog log line; the CloudWatch metric filters in infra/aws/monitoring.tf match on it.</summary>
     public static readonly EventId BacklogEvent = new(4100, "JobBacklog");
@@ -280,6 +281,11 @@ public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs,
             var (jobs, erased) = await RunRetentionAsync(ct);
             _lastRetention = now;
             if (jobs + erased > 0) log.LogInformation("Retention purged jobs={Jobs}; erased export blobs={Blobs}", jobs, erased);
+            if (rewrapper is not null)
+            {
+                var rw = await rewrapper.RunAsync(200, ct);
+                if (rw.Rewrapped + rw.Failed > 0) log.LogWarning("Master-key re-wrap: rewrapped={Rewrapped} failed={Failed}", rw.Rewrapped, rw.Failed);
+            }
         }
         var b = await BacklogAsync(ct);
         log.LogInformation(BacklogEvent, "Job backlog ready={Ready} deferred={Deferred} running={Running} dead24h={Dead24h} oldestReadySeconds={OldestReadySeconds}",

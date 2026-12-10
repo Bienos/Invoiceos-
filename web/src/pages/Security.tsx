@@ -193,6 +193,10 @@ function KillSwitch() {
     (v: { id: string; on: boolean }) => call(() => api.POST("/api/o/{officeId}/c/{companyId}/kill-switch", { params: { path: { officeId, companyId: v.id } }, body: { on: v.on, reason: reason.trim() || null } })),
     { success: (_, v) => (v.on ? "Wstrzymano zapisy firmy." : "Wznowiono zapisy firmy."), invalidate: inval },
   );
+  const rotate = useAction(
+    () => call(() => api.POST("/api/o/{officeId}/security/data-key/rotate", { params: { path: { officeId } } })),
+    { success: (r) => `Nowy klucz danych jest aktywny. Klucze tylko do odczytu: ${r.decryptOnlyKeys}.` },
+  );
   const company = companies.data?.find((c) => c.id === target);
   return (
     <>
@@ -209,6 +213,11 @@ function KillSwitch() {
           {company && <div className="field"><button type="button" className={company.killSwitch ? "primary" : "danger"} disabled={companySwitch.isPending} onClick={() => companySwitch.mutate({ id: company.id, on: !company.killSwitch })}>{company.killSwitch ? "Wznów zapisy firmy" : "Wstrzymaj zapisy firmy"}</button></div>}
         </div>
         {companySwitch.error && <ErrorBox error={companySwitch.error} />}
+      </Section>
+      <Section title="Klucz szyfrowania danych biura">
+        <p>Rotacja tworzy nowy klucz dla nowych plików. Dotychczasowe pliki pozostają czytelne starym kluczem, który od tej chwili służy wyłącznie do odczytu. Operacja jest zapisywana w dzienniku.</p>
+        <button type="button" disabled={rotate.isPending} onClick={() => { if (window.confirm("Utworzyć nowy klucz danych biura?")) rotate.mutate(); }}>Zrotuj klucz danych</button>
+        {rotate.error && <ErrorBox error={rotate.error} />}
       </Section>
     </>
   );

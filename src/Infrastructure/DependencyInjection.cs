@@ -23,6 +23,10 @@ public sealed class PlatformOptions
     /// <summary>Base64 256-bit master key for the local key provider. Development/test only; production requires a KMS-backed provider.</summary>
     public string? LocalMasterKey { get; set; }
     public string LocalMasterKeyRef { get; set; } = "local:v1";
+    /// <summary>Retired local master keys (decrypt-only during rotation): Platform:RetiredLocalMasterKeys:{n}:Key (base64) and :Ref.</summary>
+    public List<RetiredLocalKey> RetiredLocalMasterKeys { get; set; } = [];
+    /// <summary>Retired AWS KMS key ids (decrypt-only during rotation to a different KMS key; automatic KMS rotation needs none).</summary>
+    public List<string> RetiredKmsKeyIds { get; set; } = [];
     /// <summary>AWS KMS key id/ARN for the production master key provider. Credentials come from the SDK default chain (task role).</summary>
     public string? KmsKeyId { get; set; }
     /// <summary>Signing secret of the DEMO payment provider (synthetic webhooks). Unset → payments unavailable.</summary>
@@ -31,6 +35,12 @@ public sealed class PlatformOptions
     public int AbsenceProofMinutes { get; set; } = 60;
     /// <summary>Days after which finished jobs of re-runnable kinds are purged (proposal, requires legal review; minimum 7).</summary>
     public int JobRetentionDays { get; set; } = 30;
+}
+
+public sealed class RetiredLocalKey
+{
+    public string Key { get; set; } = "";
+    public string Ref { get; set; } = "";
 }
 
 /// <summary>Retention maintenance settings for the worker scheduler.</summary>
@@ -61,11 +71,18 @@ public static class DependencyInjection
             var hasKms = !string.IsNullOrWhiteSpace(platform.KmsKeyId);
             var hasLocal = !string.IsNullOrWhiteSpace(platform.LocalMasterKey);
             if (hasKms && hasLocal) throw new InvalidOperationException("Configure either Platform:KmsKeyId or Platform:LocalMasterKey, not both.");
-            if (hasKms) return new AwsKmsMasterKeyProvider(new Amazon.KeyManagementService.AmazonKeyManagementServiceClient(), platform.KmsKeyId!);
-            if (!hasLocal) throw new InvalidOperationException("No master key provider configured (Platform:KmsKeyId or, outside Production, Platform:LocalMasterKey).");
-            return LocalMasterKeyProvider.FromBase64(platform.LocalMasterKey!, platform.LocalMasterKeyRef);
+            if (!hasKms && !hasLocal) throw new InvalidOperationException("No master key provider configured (Platform:KmsKeyId or, outside Production, Platform:LocalMasterKey).");
+            Amazon.KeyManagementService.IAmazonKeyManagementService? kms = hasKms || platform.RetiredKmsKeyIds.Count > 0
+                ? new Amazon.KeyManagementService.AmazonKeyManagementServiceClient() : null;
+            IMasterKeyProvider current = hasKms
+                ? new AwsKmsMasterKeyProvider(kms!, platform.KmsKeyId!)
+                : LocalMasterKeyProvider.FromBase64(platform.LocalMasterKey!, platform.LocalMasterKeyRef);
+            var retired = platform.RetiredLocalMasterKeys.Select(r => (IMasterKeyProvider)LocalMasterKeyProvider.FromBase64(r.Key, r.Ref))
+                .Concat(platform.RetiredKmsKeyIds.Select(k => (IMasterKeyProvider)new AwsKmsMasterKeyProvider(kms!, k))).ToList();
+            return retired.Count == 0 ? current : new MasterKeyRing(current, retired);
         });
         services.AddSingleton<TenantKeyRing>();
+        services.AddSingleton<MasterKeyRewrapper>();
         services.AddSingleton<IBlobStore>(_ => new FileSystemBlobStore(platform.StorageRoot));
         services.AddSingleton<ObjectStorage>();
 

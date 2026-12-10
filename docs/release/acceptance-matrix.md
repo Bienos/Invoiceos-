@@ -113,7 +113,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Outbox, fenced leases, idempotency, fair scheduling | Verified | `JobsTests`, ADR 0004 |
 | Non-owner FORCE RLS, no BYPASSRLS runtime | Verified | `TenantIsolationTests` |
 | Envelope encryption, KMS reference | Verified (code) | `StorageTests`, `AwsKmsMasterKeyProviderTests` (fake KMS client; real KMS not called) |
-| Key rotation/revocation | Gap (partial) | Data Protection and gateway keys rotate; master-key re-wrap and tenant-key rotation missing (OPS-3, OPS-4) |
+| Key rotation/revocation | Implemented (partial) | Data Protection and gateway keys rotate; master-key switch with decrypt-only retired keys and hourly re-wrap, tenant data-key rotation via API/UI (migration 0027, `KeyRotationTests`, `MasterKeyRingTests`). Data Protection key revocation has no CLI (OPS-2); no object re-encryption or key destruction |
 | Object storage deletion (retention/erasure) | Gap (partial) | `IBlobStore.DeleteAsync` implemented and tested (`StorageTests`); retention/erasure job missing (G-2, OPS-6); EFS-backed store in IaC, no S3 adapter |
 | Audit tamper detection | Verified, with gap | hash chain verified; actor fields bound to the verified context and role (`AuditActorBindingTests`, migration 0022); no external anchor of the chain head yet (G-4 residual) |
 | IaC with no apply | Verified offline | `infra/aws`, `terraform test` (mocked provider) |

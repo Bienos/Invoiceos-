@@ -135,19 +135,38 @@ Procedure for a release that contains migrations:
   existing cookies undecryptable, which has the same user effect but leaves no record.
 
 ### 5.2 Platform master key (wraps tenant data keys and Data Protection keys)
-- Today only `LocalMasterKeyProvider` exists (`Platform:LocalMasterKey`, `Platform:LocalMasterKeyRef`). It accepts **only its own key
-  reference** on unwrap, so a new key reference makes every existing wrapped key unreadable.
-- **Rotation is not supported by the code** (gap OPS-3). Until it is:
-  - Never change `Platform__LocalMasterKey` or `Platform__LocalMasterKeyRef` on an existing environment.
-  - Required implementation (for the KMS provider): a provider that can unwrap under old references, plus a re-wrap job that rewrites
-    `app.tenant_keys.wrapped_key, master_key_ref` (owner policy `tenant_keys_owner` permits the owner role) and re-encrypts
-    `app.dataprotection_keys` rows (insert re-wrapped copies; the table is append-only for the app role).
-- AWS KMS automatic rotation of a symmetric key keeps old key material for decrypt. With a KMS provider, routine annual rotation would
-  need no re-wrap. That provider does not exist (gap G-1).
+- Providers: `AwsKmsMasterKeyProvider` (`Platform:KmsKeyId`, reference `aws-kms:<key id>`) or, outside Production,
+  `LocalMasterKeyProvider` (`Platform:LocalMasterKey`, `Platform:LocalMasterKeyRef`). Each wrapped key records the reference it was
+  wrapped under.
+- **AWS KMS automatic rotation** of a symmetric key keeps old key material for decrypt under the same key id. Routine annual rotation
+  therefore needs no re-wrap and no configuration change.
+- **Switching to a different master key** (new KMS key, local → KMS, or a new local key; gap OPS-3 fixed by migration 0027):
+  1. Set the new key as current (`Platform__KmsKeyId` or `Platform__LocalMasterKey`/`...Ref`) and list the old one as retired on
+     **every** API and worker instance: `Platform__RetiredKmsKeyIds__0=<old key id>` or
+     `Platform__RetiredLocalMasterKeys__0__Key=<base64>` with `...__0__Ref=<old ref>`. Retired keys are decrypt-only
+     (`MasterKeyRing`); new wraps always use the current key. A retired reference equal to the current one, or listed twice, stops
+     start-up.
+  2. Deploy. The worker scheduler re-wraps up to 200 tenant data keys per hour (`MasterKeyRewrapper`, functions
+     `app.tenant_keys_for_rewrap` / `app.rewrap_tenant_key`, worker role only, compare-and-swap on the old reference). The data key
+     itself does not change, so no object is re-encrypted. A key that cannot be unwrapped is left untouched and logged
+     ("Master-key re-wrap: ... failed=N").
+  3. Check progress as the worker role: `SELECT * FROM app.master_key_refs();` Remove a retired key from configuration only when its
+     reference no longer appears.
+  4. **Data Protection keys** (`app.dataprotection_keys`) are not re-wrapped: they unwrap through the same ring, and the key manager
+     creates new keys under the current master key. Keep the retired master key configured until every Data Protection key wrapped
+     under it has expired (default key lifetime 90 days plus the cookie lifetime). Removing it earlier logs every user out; this path is
+     **not verified**.
+- Tests: `KeyRotationTests.Worker_rewraps_keys_from_a_retired_master_key_and_objects_still_decrypt`, `MasterKeyRingTests`.
 
 ### 5.3 Tenant data keys (`app.tenant_keys`)
-Schema supports `ACTIVE`/`DECRYPT_ONLY`/`DESTROYED` with one ACTIVE per tenant. **No code rotates them** (gap OPS-4). New objects
-always use the single ACTIVE key.
+- One `ACTIVE` key per tenant (unique index); older keys are `DECRYPT_ONLY`. Gap OPS-4 fixed by migration 0027.
+- **Rotate:** a user with `OfficeSecurityManage` (Owner, SecurityAdmin) calls `POST /api/o/{officeId}/security/data-key/rotate`
+  (UI: Bezpieczeństwo → wyłącznik → "Zrotuj klucz danych"). `app.rotate_tenant_key` requires a tenant **and** user context, marks
+  the current key `DECRYPT_ONLY` with `rotated_at`, inserts a new `ACTIVE` key and the API writes audit `security.data_key_rotated`.
+- New objects use the new key; existing objects keep their `key_id` and stay readable. There is no re-encryption of existing objects
+  and no `DESTROYED` transition (crypto-shredding needs the legal retention periods, R-2/R-3).
+- Tests: `KeyRotationTests.Rotating_the_tenant_key_keeps_old_objects_readable_and_new_objects_use_the_new_key`,
+  `...Rotation_requires_security_permission_and_acts_only_on_the_callers_tenant`.
 
 ### 5.4 Gateway sealing keys and HMAC secrets
 - Sealing: add the new key to `Gateway__CredentialKeys__<ref>`, set `Gateway__ActiveCredentialKeyRef=<ref>`, and keep old refs listed.
@@ -222,8 +241,8 @@ InvoiceOS.Migrator outage-list
 |---|---|
 | OPS-1 | No blob/DB consistency check tool after restore. |
 | OPS-2 | No CLI/API for Data Protection key revocation. |
-| OPS-3 | No master-key rotation or re-wrap tooling. Local provider is single-key. |
-| OPS-4 | Tenant data-key rotation is not implemented. |
+| OPS-3 | Fixed (migration 0027): retired master keys are decrypt-only via `MasterKeyRing`; the worker re-wraps tenant data keys hourly (§5.2). Data Protection keys are not re-wrapped; removal of a retired key before they expire is not verified. |
+| OPS-4 | Fixed (migration 0027): API/UI rotation by `OfficeSecurityManage` (§5.3). No re-encryption of existing objects, no key destruction. |
 | OPS-5 | Fixed (migration 0025): four-eyes operator commands in the migrator image (`OutageDeclarationTests`). No web UI for operators. |
 | OPS-6 | Partly fixed (migration 0023): the worker scheduler hourly purges finished jobs of re-runnable kinds older than `Platform:JobRetentionDays` (default 30, minimum 7) and erases blobs of expired exports. Rows of financial-write kinds (`ksef.submit`, `ksef.reconcile_submission`, `rules.apply`, `billing.recurring`) and of unlisted kinds are kept as duplicate-issue protection until a legal retention period is set. |
 | OPS-7 | PITR, snapshot, blob-versioning and backup-account settings exist only as requirements (no IaC). |

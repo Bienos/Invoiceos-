@@ -24,7 +24,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 ## Verified results (exact commands)
 ```
 dotnet build InvoiceOS.sln              # 0 errors (analyzers as errors)
-cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 157, Errors: 0, Failed: 0, Skipped: 0 (2026-12-09, gateway-healthcheck commit)
+cd tests/UnitTests && dotnet run --no-build   # InvoiceOS.UnitTests Total: 157, Errors: 0, Failed: 0, Skipped: 0 (2026-12-10, key-rotation commit)
 ```
 Covered by these tests:
 - FA(3) builder: generated XML for VAT 23%, multi-rate + zw, correction (KOR, by difference with StanPrzed) validates against the official `schemat_FA(3)_v1-0E.xsd` (offline, no network resolution); deterministic hash; official SDK sample validates.
@@ -39,7 +39,7 @@ Web and end-to-end (2026-12-09, commit after fbd8b63):
 ```
 cd web && npm run typecheck && npm run lint && npx vitest run   # typecheck + lint clean; Vitest 4 files, 32 tests passed
 docker compose -f infra/local/compose.yaml up -d                 # all 20 migrations applied by the migrator service
-cd web && npx playwright test                                    # 7 passed (50 s, re-run after migrations 0021–0026, all images rebuilt, 2026-12-09): auth+TOTP, onboarding, DEMO sync, ERP import, Guard, audit, CSP; axe violations 0
+cd web && npx playwright test                                    # 7 passed (54 s, re-run after migration 0027, migrator/api/worker images rebuilt, 2026-12-10): auth+TOTP, onboarding, DEMO sync, ERP import, Guard, audit, CSP; axe violations 0
 ```
 Behind the sandbox's TLS-intercepting proxy, `compose build` cannot restore NuGet packages; images were built with
 `docker build --network host --secret id=build_ca,src=<proxy CA bundle> --build-arg HTTPS_PROXY=… -f deploy/Dockerfile --target <t> -t invoiceos/<t>:local .`
@@ -48,7 +48,7 @@ returned 500; Keycloak now has a readiness healthcheck and the API waits for it.
 
 Integration tests (real PostgreSQL 17 via Testcontainers, or an existing server via `INVOICEOS_TEST_PG_ADMIN`):
 ```
-cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 84, Errors: 0, Failed: 0, Skipped: 0, 57 s (Testcontainers PostgreSQL 17, 2026-12-09, UPO fetch-later commit)
+cd tests/IntegrationTests && dotnet run --no-build   # InvoiceOS.IntegrationTests Total: 90, Errors: 0, Failed: 0, Skipped: 0, 51 s (Testcontainers PostgreSQL 17, 2026-12-10, key-rotation commit)
 # AWS credentials present in the sandbox environment are never used: tests and terraform run with AWS_* variables unset.
 # gateway flow class repeated 3x: 7/7 each run
 ```
@@ -149,9 +149,13 @@ not yet measured on RDS/Fargate.
 - UPO fetch-later (migration 0026): an invoice accepted without a downloadable UPO gets a `ksef.fetch_upo` job that only attaches the
   UPO (never changes status or KSeF number, never resends); DEMO fault `[DEMO-FAULT:UPO_LATE]`
   (`GatewayFlowTests.Upo_not_yet_available_at_acceptance_is_fetched_later_without_touching_the_invoice`).
+- Key rotation (migration 0027, OPS-3/OPS-4): retired master keys (`Platform:RetiredKmsKeyIds`, `Platform:RetiredLocalMasterKeys`)
+  stay decrypt-only through `MasterKeyRing`; the worker re-wraps tenant data keys onto the current master key hourly
+  (compare-and-swap, worker role only); `POST /api/o/{id}/security/data-key/rotate` (UI button on the security page) makes the
+  current tenant key decrypt-only and adds a new active key, audited. Old objects stay readable (`KeyRotationTests`, `MasterKeyRingTests`).
+  Not done: object re-encryption, key destruction, re-wrap of Data Protection keys (they unwrap via the ring; runbook §5.2).
 - Open security/operations items from the threat model and runbooks: no S3 blob adapter (G-2; EFS reference deployment), no external
-  anchor for the audit hash-chain head (G-4 residual), `ObjectCipher` needs crypto review (F-6), no master-key
-  re-wrap or tenant-key rotation tooling (OPS-3/4), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
+  anchor for the audit hash-chain head (G-4 residual), `ObjectCipher` needs crypto review (F-6), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
   audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.

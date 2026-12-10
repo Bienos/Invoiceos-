@@ -733,6 +733,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/o/{officeId}/security/data-key/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    officeId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DataKeyRotated"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/o/{officeId}/subscription": {
         parameters: {
             query?: never;
@@ -4956,6 +4993,12 @@ export interface components {
             from?: null | string;
             /** Format: date */
             to?: null | string;
+        };
+        DataKeyRotated: {
+            /** Format: uuid */
+            activeKeyId: string;
+            /** Format: int32 */
+            decryptOnlyKeys: number;
         };
         DevLogin: {
             email: null | string;

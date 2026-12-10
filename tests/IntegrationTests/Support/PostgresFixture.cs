@@ -152,6 +152,13 @@ public sealed class PostgresFixture : IAsyncLifetime
         return (await c.ExecuteScalarAsync<T>(sql, param))!;
     }
 
+    public async Task<IReadOnlyList<T>> AdminQueryAsync<T>(string sql, object? param = null)
+    {
+        await using var c = new NpgsqlConnection(AdminDbConnectionString);
+        await c.OpenAsync();
+        return (await c.QueryAsync<T>(sql, param)).ToList();
+    }
+
     public async Task AdminExecAsync(string sql, object? param = null)
     {
         await using var c = new NpgsqlConnection(AdminDbConnectionString);

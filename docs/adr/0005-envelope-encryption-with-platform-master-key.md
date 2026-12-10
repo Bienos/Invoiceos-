@@ -26,8 +26,8 @@ decrypt, swap and bit-flip detected, company out of scope cannot store), `KeyRin
 and rotation).
 
 ## Consequences and open items
-- Only `LocalMasterKeyProvider` exists (`IsProductionGrade = false`; single key reference, so no master-key rotation). A KMS provider and
-  a re-wrap tool are required before hosted production (threat model G-1, runbooks OPS-3).
+- Update 2026-12-10: `AwsKmsMasterKeyProvider` exists (G-1). `MasterKeyRing` keeps retired master keys decrypt-only and the worker
+  re-wraps tenant data keys onto the current key; tenant data keys rotate via the API (migration 0027, runbooks §5.2/§5.3).
 - The worker lacks the production-grade check that the API has.
 - `ObjectCipher` composes standard primitives with a custom framing format. It needs independent cryptographic review before release.
 - Crypto-shredding (status `DESTROYED`) is honoured on read but not implemented as an operation.

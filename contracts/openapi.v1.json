@@ -590,6 +590,36 @@
         }
       }
     },
+    "/api/o/{officeId}/security/data-key/rotate": {
+      "post": {
+        "tags": [
+          "Security"
+        ],
+        "parameters": [
+          {
+            "name": "officeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataKeyRotated"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/o/{officeId}/subscription": {
       "get": {
         "tags": [
@@ -7145,6 +7175,23 @@
               "string"
             ],
             "format": "date"
+          }
+        }
+      },
+      "DataKeyRotated": {
+        "required": [
+          "activeKeyId",
+          "decryptOnlyKeys"
+        ],
+        "type": "object",
+        "properties": {
+          "activeKeyId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "decryptOnlyKeys": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },

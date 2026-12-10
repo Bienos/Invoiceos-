@@ -104,6 +104,8 @@ public static class OfficeEndpoints
             u.Do(officeId, s => offices.SetGrantAsync(s, userId, r), ct));
         o.MapPost("/kill-switch", (Guid officeId, KillSwitchRequest r, RequestScope u, OfficeService offices, CancellationToken ct) =>
             u.Do(officeId, s => offices.SetOfficeKillSwitchAsync(s, r.On, r.Reason), ct)).WithTags("Security");
+        o.MapPost("/security/data-key/rotate", (Guid officeId, RequestScope u, OfficeService offices, CancellationToken ct) =>
+            u.Run(officeId, offices.RotateDataKeyAsync, ct)).WithTags("Security");
 
         o.MapGet("/subscription", (Guid officeId, RequestScope u, SubscriptionService subs, CancellationToken ct) => u.Run(officeId, subs.GetAsync, ct));
         o.MapGet("/usage", (Guid officeId, RequestScope u, SubscriptionService subs, CancellationToken ct) => u.Run(officeId, subs.UsageAsync, ct));
