@@ -261,10 +261,10 @@ public class TenantIsolationTests(PostgresFixture db)
         var ctx = PostgresFixture.OwnerContext(t, u, c);
         for (var i = 0; i < 5; i++)
             await db.App.RunAsync(ctx, s => s.AuditAsync("test.event", "company", c.ToString(), c, new { n = i }), ct);
-        Assert.Null(await db.App.RunAsync(ctx, s => s.ExecuteScalarAsync<long?>("SELECT app.audit_verify(@t)", new { t }), ct));
+        Assert.Null(await db.App.RunAsync(ctx, s => s.ExecuteScalarAsync<long?>("SELECT broken_seq FROM app.audit_verify_current()"), ct));
         Assert.Throws<InvalidOperationException>(() => AuditDetails.EnsureSafe("{\"nip\":\"5260250995\"}"));
 
         await db.AdminExecAsync("ALTER TABLE app.audit_log DISABLE TRIGGER audit_no_update; UPDATE app.audit_log SET details = '{\"n\":99}' WHERE tenant_id = @t AND seq = 3; ALTER TABLE app.audit_log ENABLE TRIGGER audit_no_update;", new { t });
-        Assert.Equal(3, await db.App.RunAsync(ctx, s => s.ExecuteScalarAsync<long?>("SELECT app.audit_verify(@t)", new { t }), ct));
+        Assert.Equal(3, await db.App.RunAsync(ctx, s => s.ExecuteScalarAsync<long?>("SELECT broken_seq FROM app.audit_verify_current()"), ct));
     }
 }

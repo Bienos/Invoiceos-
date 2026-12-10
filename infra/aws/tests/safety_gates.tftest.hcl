@@ -90,13 +90,14 @@ override_resource {
 }
 
 variables {
-  aws_account_id      = "000000000000"
-  environment         = "test"
-  public_hostname     = "invoiceos.example.com"
-  acm_certificate_arn = "arn:aws:acm:eu-central-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
-  oidc_authority      = "https://idp.example.com/realms/invoiceos"
-  oidc_client_id      = "invoiceos-bff"
-  release_image_tag   = "0123456789abcdef0123456789abcdef01234567"
+  audit_anchor_retention_days = 30
+  aws_account_id              = "000000000000"
+  environment                 = "test"
+  public_hostname             = "invoiceos.example.com"
+  acm_certificate_arn         = "arn:aws:acm:eu-central-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+  oidc_authority              = "https://idp.example.com/realms/invoiceos"
+  oidc_client_id              = "invoiceos-bff"
+  release_image_tag           = "0123456789abcdef0123456789abcdef01234567"
 }
 
 run "defaults_are_safe" {
@@ -240,4 +241,33 @@ run "worker_liveness_and_job_backlog_are_monitored" {
     condition     = aws_cloudwatch_metric_alarm.job_backlog_age.treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.job_backlog_age.threshold == 900
     error_message = "A silent worker must alarm; default backlog threshold is 900 s."
   }
+}
+
+run "audit_anchors_are_write_once_and_worker_cannot_delete" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket.audit_anchors.object_lock_enabled == true && aws_s3_bucket.audit_anchors.force_destroy == false
+    error_message = "The audit anchor bucket must have Object Lock enabled and must not be force-destroyable."
+  }
+  assert {
+    condition     = one(aws_s3_bucket_object_lock_configuration.audit_anchors.rule).default_retention[0].mode == "COMPLIANCE"
+    error_message = "Audit anchors must default to COMPLIANCE-mode retention."
+  }
+  assert {
+    condition     = alltrue([for st in data.aws_iam_policy_document.worker_runtime.statement : alltrue([for a in st.actions : !startswith(a, "s3:Delete") && a != "s3:*"])]) && contains(flatten([for st in data.aws_iam_policy_document.worker_runtime.statement : st.actions]), "s3:PutObjectRetention")
+    error_message = "The worker may write and lock anchors but must not delete them."
+  }
+  assert {
+    condition     = local.service_defs["worker"].environment["Platform__AuditAnchorRetentionDays"] == "30" && !contains(keys(local.service_defs["api"].environment), "Platform__AuditAnchorBucket")
+    error_message = "Only the worker is configured with the anchor bucket and its retention."
+  }
+}
+
+run "audit_anchor_retention_has_no_silent_default" {
+  command = plan
+  variables {
+    audit_anchor_retention_days = 0
+  }
+  expect_failures = [var.audit_anchor_retention_days]
 }

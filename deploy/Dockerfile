@@ -52,7 +52,7 @@ WORKDIR /app
 # vulnerabilities, e.g. glibc CVE-2026-136270 fixed in 2.39-0ubuntu8.13 while the upstream image still ships 8.12).
 RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 # Writable data directory (local encrypted blob volume); everything else stays read-only for the app user.
-RUN mkdir -p /data/blobs && chown $APP_UID /data/blobs
+RUN mkdir -p /data/blobs /data/anchors && chown $APP_UID /data/blobs /data/anchors
 # Non-root user shipped with the official .NET images.
 USER $APP_UID
 

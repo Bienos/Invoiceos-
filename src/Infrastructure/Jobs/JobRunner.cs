@@ -228,7 +228,8 @@ public sealed class JobRunner(
 /// <summary>Queue health snapshot (counts only).</summary>
 public sealed record JobBacklog(long Ready, long Deferred, long Running, long Dead24h, long OldestReadySeconds);
 
-public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs, RetentionPolicy retention, ILogger<JobScheduler> log, MasterKeyRewrapper? rewrapper = null)
+public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs, RetentionPolicy retention, ILogger<JobScheduler> log, MasterKeyRewrapper? rewrapper = null,
+    Audit.AuditAnchorService? anchors = null)
 {
     /// <summary>Event id of the backlog log line; the CloudWatch metric filters in infra/aws/monitoring.tf match on it.</summary>
     public static readonly EventId BacklogEvent = new(4100, "JobBacklog");
@@ -285,6 +286,12 @@ public sealed class JobScheduler(Db worker, TimeProvider time, IBlobStore blobs,
             {
                 var rw = await rewrapper.RunAsync(200, ct);
                 if (rw.Rewrapped + rw.Failed > 0) log.LogWarning("Master-key re-wrap: rewrapped={Rewrapped} failed={Failed}", rw.Rewrapped, rw.Failed);
+            }
+            if (anchors is not null)
+            {
+                var an = await anchors.RunAsync(1000, ct);
+                if (an.Anchored + an.Broken + an.Failed > 0)
+                    log.LogInformation("Audit anchors: anchored={Anchored} broken={Broken} failed={Failed}", an.Anchored, an.Broken, an.Failed);
             }
         }
         var b = await BacklogAsync(ct);

@@ -4723,6 +4723,10 @@ export interface components {
             entries: number;
             /** Format: date-time */
             verifiedAt: string;
+            /** Format: int64 */
+            lastAnchorSeq: null | number;
+            /** Format: date-time */
+            lastAnchoredAt: null | string;
         };
         AutomationPolicyRequest: {
             enabled: boolean;

@@ -29,6 +29,12 @@ public sealed class PlatformOptions
     public List<RetiredLocalKey> RetiredLocalMasterKeys { get; set; } = [];
     /// <summary>Retired AWS KMS key ids (decrypt-only during rotation to a different KMS key; automatic KMS rotation needs none).</summary>
     public List<string> RetiredKmsKeyIds { get; set; } = [];
+    /// <summary>S3 bucket with Object Lock for audit-chain anchors (production). Credentials from the SDK default chain (task role).</summary>
+    public string? AuditAnchorBucket { get; set; }
+    /// <summary>COMPLIANCE-mode retention of each anchor object in days (required with a bucket; legal period to be confirmed).</summary>
+    public int AuditAnchorRetentionDays { get; set; }
+    /// <summary>Local directory for audit anchors (development/Compose only; not WORM, refused in Production).</summary>
+    public string? AuditAnchorDirectory { get; set; }
     /// <summary>AWS KMS key id/ARN for the production master key provider. Credentials come from the SDK default chain (task role).</summary>
     public string? KmsKeyId { get; set; }
     /// <summary>Signing secret of the DEMO payment provider (synthetic webhooks). Unset → payments unavailable.</summary>
@@ -88,6 +94,12 @@ public static class DependencyInjection
         services.AddSingleton<TenantKeyRing>();
         services.AddSingleton<MasterKeyRewrapper>();
         services.AddSingleton<StorageConsistencyCheck>();
+        var anchorSink = role == DbRole.Worker ? Audit.AuditAnchorSinkFactory.Create(platform, TimeProvider.System) : null;
+        if (anchorSink is not null)
+        {
+            services.AddSingleton(anchorSink);
+            services.AddSingleton<Audit.AuditAnchorService>();
+        }
         services.AddSingleton<IBlobStore>(_ => new FileSystemBlobStore(platform.StorageRoot));
         services.AddSingleton<ObjectStorage>();
 

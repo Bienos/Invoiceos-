@@ -32,7 +32,12 @@ export default function AuditPage() {
     <Page title="Dziennik zdarzeń" description="Każda zmiana i decyzja jest zapisywana w łańcuchu skrótów (append-only). Szczegóły nie zawierają danych osobowych ani treści dokumentów."
       actions={<><button type="button" disabled={verify.isPending} onClick={() => verify.mutate(undefined)}>Zweryfikuj łańcuch</button> <a className="button" href={exportHref} download>Eksportuj CSV</a></>}>
       {verify.data && (verify.data.intact
-        ? <Notice tone="ok">Łańcuch skrótów jest spójny: {integer(verify.data.entries)} wpisów, sprawdzono {dateTime(verify.data.verifiedAt)}.</Notice>
+        ? <Notice tone="ok">
+            Łańcuch skrótów jest spójny: {integer(verify.data.entries)} wpisów, sprawdzono {dateTime(verify.data.verifiedAt)}.{" "}
+            {verify.data.lastAnchorSeq != null && verify.data.lastAnchoredAt
+              ? <>Ostatnia kopia zewnętrzna (kotwica): wpis #{verify.data.lastAnchorSeq} z {dateTime(verify.data.lastAnchoredAt)}; późniejsze wpisy zostaną zakotwiczone w ciągu godziny.</>
+              : <>Brak zewnętrznej kotwicy dla tego biura (kotwiczenie wykonuje proces w tle co godzinę).</>}
+          </Notice>
         : <Notice tone="bad" title="Wykryto niespójność dziennika">Pierwszy uszkodzony wpis: #{verify.data.firstBrokenSeq}. Zgłoś incydent bezpieczeństwa.</Notice>)}
       {verify.error && <ErrorBox error={verify.error} />}
       <form className="filters" onSubmit={(e) => { e.preventDefault(); setApplied({ CompanyId: company || undefined, ActionPrefix: prefix.trim() || undefined, From: from || undefined, To: to || undefined }); }}>

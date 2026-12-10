@@ -6037,7 +6037,9 @@
           "intact",
           "firstBrokenSeq",
           "entries",
-          "verifiedAt"
+          "verifiedAt",
+          "lastAnchorSeq",
+          "lastAnchoredAt"
         ],
         "type": "object",
         "properties": {
@@ -6057,6 +6059,20 @@
           },
           "verifiedAt": {
             "type": "string",
+            "format": "date-time"
+          },
+          "lastAnchorSeq": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "lastAnchoredAt": {
+            "type": [
+              "null",
+              "string"
+            ],
             "format": "date-time"
           }
         }

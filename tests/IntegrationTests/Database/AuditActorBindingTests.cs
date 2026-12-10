@@ -54,7 +54,7 @@ public class AuditActorBindingTests(PostgresFixture db)
             db.App.RunAsync(AccessContext.System(t, null, ActorKind.Webhook) with { UserId = owner }, s => s.AuditAsync("test.forged", "test", null, null), ct)));
 
         // The chain stays intact after the refused attempts.
-        Assert.Null(await db.App.RunAsync(ctx, s => s.ExecuteScalarAsync<long?>("SELECT app.audit_verify(@t)", new { t }), ct));
+        Assert.Null(await db.App.RunAsync(ctx, s => s.ExecuteScalarAsync<long?>("SELECT broken_seq FROM app.audit_verify_current()"), ct));
     }
 
     [Fact]

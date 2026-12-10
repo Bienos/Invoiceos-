@@ -23,7 +23,9 @@ public sealed record AuditEntryDto(long Seq, DateTimeOffset At, Guid? ActorUserI
 
 public sealed record AuditQuery(Guid? CompanyId = null, string? ActionPrefix = null, DateTimeOffset? From = null, DateTimeOffset? To = null, string? Cursor = null, int? Size = null);
 
-public sealed record AuditVerification(bool Intact, long? FirstBrokenSeq, long Entries, DateTimeOffset VerifiedAt);
+/// <summary>Result of verifying the office's whole audit chain (independent of the caller's row visibility). LastAnchorSeq/LastAnchoredAt
+/// name the latest head copied to the external anchor store, if any; entries after it are not yet externally anchored.</summary>
+public sealed record AuditVerification(bool Intact, long? FirstBrokenSeq, long Entries, DateTimeOffset VerifiedAt, long? LastAnchorSeq, DateTimeOffset? LastAnchoredAt);
 
 /// <summary>Read side of the tamper-evident audit log. Office auditors see the whole office; company users see their company's entries.</summary>
 public sealed class AuditService(TimeProvider time)
@@ -59,10 +61,11 @@ public sealed class AuditService(TimeProvider time)
     public async Task<AuditVerification> VerifyAsync(DbSession s)
     {
         s.Context.RequireOffice(Permission.OfficeAuditRead);
-        var broken = await s.ExecuteScalarAsync<long?>("SELECT app.audit_verify(app.tenant_id())");
-        var count = await s.ExecuteScalarAsync<long>("SELECT count(*) FROM app.audit_log WHERE tenant_id = app.tenant_id()");
-        await s.AuditAsync("security.audit_verified", "office", null, null, new { intact = broken is null });
-        return new AuditVerification(broken is null, broken, count, time.GetUtcNow());
+        var v = await s.QuerySingleAsync<(long? BrokenSeq, long Entries, long? LastAnchorSeq, DateTime? LastAnchoredAt)>(
+            "SELECT broken_seq, entries, last_anchor_seq, last_anchored_at FROM app.audit_verify_current()");
+        await s.AuditAsync("security.audit_verified", "office", null, null, new { intact = v.BrokenSeq is null });
+        return new AuditVerification(v.BrokenSeq is null, v.BrokenSeq, v.Entries, time.GetUtcNow(), v.LastAnchorSeq,
+            v.LastAnchoredAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null);
     }
 
     /// <summary>Streams the audit log (office scope) as CSV; bounded to one year per request.</summary>

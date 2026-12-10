@@ -47,8 +47,15 @@ Post-restore verification (drill scripts: `verify_admin.sql`, `verify_app.sql` i
 1. Row counts per table equal the pre-backup counts, plus a content fingerprint (md5 over ordered document ids, amounts and hashes).
 2. As `invoiceos_app` **without** context, `SELECT count(*)` on `app.documents`, `app.companies`, `app.audit_log`, `app.offices` and
    `app.jobs` returns 0.
-3. `SELECT app.audit_verify('<tenant>')` returns NULL for every tenant (run with that tenant's context and `app.office_scope='on'`),
-   or use the API `POST /api/o/{id}/audit/verify`. The audit head (`app.audit_heads.last_hash`) is unchanged.
+3. Audit chain: as the admin/owner role `SELECT tenant_id FROM app.audit_heads h WHERE (SELECT broken_seq FROM
+   app.audit_segment_verify(h.tenant_id, 0, '\x00'::bytea)) IS NOT NULL` returns no rows (the API `POST /api/o/{id}/audit/verify`
+   does the same for one office). Then compare the chain with the external anchors (G-4, migration 0029):
+   `dotnet InvoiceOS.Worker.dll --verify-audit-anchors [--tenant <office id>]` (Compose: `docker compose run --rm --no-deps worker
+   --verify-audit-anchors`). Read-only; JSON report; **exit 1** on `HASH_MISMATCH` (history differs from what was anchored: treat as
+   tampering, keep the restored DB for forensics), `CHAIN_BROKEN`, `ANCHOR_UNREADABLE_*` or `ANCHOR_MISSING_FROM_SINK`.
+   `CHAIN_ENTRY_MISSING` is expected only after a restore to a point **older** than the last anchor: it lists audit entries that
+   existed and were lost with the restore; record the seq range in the incident log. Do not start the worker before the report is
+   reviewed (its next run anchors the restored head).
 4. `InvoiceOS.Migrator migrate` prints `Migrations: 0 applied, N already present.`
 5. `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname LIKE 'invoiceos_%'`: runtime roles are `f,f`.
 
@@ -255,4 +262,5 @@ InvoiceOS.Migrator outage-list
 | OPS-4 | Fixed (migration 0027): API/UI rotation by `OfficeSecurityManage` (§5.3). No re-encryption of existing objects, no key destruction. |
 | OPS-5 | Fixed (migration 0025): four-eyes operator commands in the migrator image (`OutageDeclarationTests`). No web UI for operators. |
 | OPS-6 | Partly fixed (migration 0023): the worker scheduler hourly purges finished jobs of re-runnable kinds older than `Platform:JobRetentionDays` (default 30, minimum 7) and erases blobs of expired exports. Rows of financial-write kinds (`ksef.submit`, `ksef.reconcile_submission`, `rules.apply`, `billing.recurring`) and of unlisted kinds are kept as duplicate-issue protection until a legal retention period is set. |
+| OPS-8 | Fixed (migration 0029): the worker anchors each tenant's verified audit-chain head hourly to S3 Object Lock (COMPLIANCE; file sink locally, not WORM) and `--verify-audit-anchors` compares the chain with the anchors (§2.2 step 3). Alarm `audit-anchor-problem` on worker EventId 4200. Retention period of anchors needs legal confirmation. |
 | OPS-7 | PITR, snapshot, blob-versioning and backup-account settings exist only as requirements (no IaC). |

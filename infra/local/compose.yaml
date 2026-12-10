@@ -137,7 +137,9 @@ services:
       DOTNET_ENVIRONMENT: Development
       Database__Worker: "Host=postgres;Database=invoiceos;Username=invoiceos_worker;Password=synthetic-worker-local-001;Gss Encryption Mode=Disable"
       Logging__Console__FormatterName: json   # same as the AWS deployment: one JSON object per line (CloudWatch metric filters)
-    volumes: ["blobs:/data/blobs"]
+      # Audit-chain anchors: local file sink (NOT WORM; AWS uses an S3 Object Lock bucket, infra/aws/audit_anchor.tf).
+      Platform__AuditAnchorDirectory: /data/anchors
+    volumes: ["blobs:/data/blobs", "anchors:/data/anchors"]
     depends_on: { migrate: { condition: service_completed_successfully } }
     healthcheck:
       test: ["CMD", "dotnet", "InvoiceOS.Worker.dll", "--healthcheck"]
@@ -171,3 +173,4 @@ services:
 volumes:
   pg: {}
   blobs: {}
+  anchors: {}

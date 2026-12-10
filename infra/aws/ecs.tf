@@ -141,14 +141,16 @@ locals {
       # Heartbeat written by the job loop; stale after 900 s (longer than any single round) → ECS replaces the task.
       health_check = ["CMD", "dotnet", "InvoiceOS.Worker.dll", "--healthcheck"]
       environment = merge(local.platform_env, {
-        DOTNET_ENVIRONMENT = var.aspnetcore_environment
+        DOTNET_ENVIRONMENT                 = var.aspnetcore_environment
+        Platform__AuditAnchorBucket        = aws_s3_bucket.audit_anchors.id
+        Platform__AuditAnchorRetentionDays = tostring(var.audit_anchor_retention_days)
       })
       secrets = merge(local.platform_secrets, {
         Database__Worker = local.db_conn["worker"]
       })
       secret_arns = concat(local.platform_secret_arns, [local.sdb["worker"]])
       efs         = local.efs_mount
-      task_policy = data.aws_iam_policy_document.objects_runtime.json
+      task_policy = data.aws_iam_policy_document.worker_runtime.json
     }
 
     gateway-read = {

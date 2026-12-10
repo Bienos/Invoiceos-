@@ -5,6 +5,8 @@ region              = "eu-central-1"
 environment         = "staging"
 public_hostname     = "invoiceos.example.com"
 acm_certificate_arn = "arn:aws:acm:eu-central-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+# Object Lock COMPLIANCE retention of audit anchors (days). Irreversible per object: set only after legal review.
+audit_anchor_retention_days = 30
 oidc_authority      = "https://idp.example.com/realms/invoiceos"
 oidc_client_id      = "invoiceos-bff"
 release_image_tag   = "0000000000000000000000000000000000000000" # git commit SHA of the release build

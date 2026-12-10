@@ -152,6 +152,16 @@ not yet measured on RDS/Fargate.
   uploads get HTTP 402. No automatic overage billing. UI: banner on "Dziś" from 80 %, level and cap on "Plany"
   (`ImportCorrectnessTests.Bulk_import_over_the_monthly_document_cap_is_refused_as_a_whole_and_usage_is_unchanged`, unit test).
   Verified 2026-12-10: unit 158/158, integration 95/95, Vitest 33/33, E2E 7/7 (axe 0) on rebuilt images.
+- Audit chain anchoring (G-4 residual, F-8; migration 0029): the worker verifies each tenant's new chain segment hourly and writes
+  the head (seq, hash) once to an external sink: S3 Object Lock in COMPLIANCE mode (If-None-Match, SHA-256 checksum; Terraform
+  `infra/aws/audit_anchor.tf`: locked, versioned, SSE-KMS bucket, deny-delete bucket policy, worker IAM without delete, alarm on
+  EventId 4200) or a local file sink (Compose; not WORM, refused in Production). A chain that does not verify is not anchored.
+  `dotnet InvoiceOS.Worker.dll --verify-audit-anchors` compares the anchors with the chain and catches a rewrite that recomputes
+  every hash (`AuditAnchorTests` 5, `S3AnchorSinkTests` 2 against LocalStack 4.0, `ProductionGuardsTests`, Terraform test 9/9).
+  F-8: `app.audit_verify_current()` verifies the whole tenant chain regardless of company scope; the UI shows the last anchor.
+  Anchor retention days are a required Terraform input with no default (legal decision).
+  Verified 2026-12-10: unit 158/158, integration 103/103, Terraform test 9/9, E2E 7/7 on rebuilt images; Compose worker anchored
+  11 tenants and `--verify-audit-anchors` reported ok (exit 0).
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
   only through SECURITY DEFINER functions); each `/api` request checks it, so a copied cookie stops working after logout, after
@@ -176,7 +186,7 @@ not yet measured on RDS/Fargate.
   current tenant key decrypt-only and adds a new active key, audited. Old objects stay readable (`KeyRotationTests`, `MasterKeyRingTests`).
   Not done: object re-encryption, key destruction, re-wrap of Data Protection keys (they unwrap via the ring; runbook §5.2).
 - Open security/operations items from the threat model and runbooks: no S3 blob adapter (G-2; EFS reference deployment), no external
-  anchor for the audit hash-chain head (G-4 residual), `ObjectCipher` needs crypto review (F-6), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
+  `ObjectCipher` needs crypto review (F-6), no retention/erasure of documents, invoices or offboarded tenants (R-2/R-3; job cleanup and expired-export erasure exist, migration 0023), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
   audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.
@@ -203,5 +213,5 @@ not yet measured on RDS/Fargate.
 
 ## Next work
 Open items in the Known gaps list (G-2 retention/erasure jobs using blob deletion,
-retention jobs, operator APIs, metrics); external audit-log anchor (G-4 residual); F-8 audit verification independent of caller RLS;
+retention jobs, operator APIs, metrics); legal retention for audit anchors;
 product approval of the document-allowance tolerance; everything in `docs/release/release-checklist.md` that needs external parties.

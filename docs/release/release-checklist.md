@@ -21,7 +21,7 @@ Legend: ✅ evidence in repository · 🟡 partially evidenced · ⛔ external /
 ## B. Security and privacy
 | # | Gate | State | Evidence / owner |
 |---|---|---|---|
-| B1 | Threat model reviewed; every High finding fixed or time-boxed exception signed | 🟡 | `docs/security/threat-model.md` §4 (G-2, F-6 open; G-4 partly fixed (no external anchor); F-10 fixed) |
+| B1 | Threat model reviewed; every High finding fixed or time-boxed exception signed | 🟡 | `docs/security/threat-model.md` §4 (G-2, F-6 open; G-4 anchored to S3 Object Lock, residual ≤ 1 h window; F-8, F-10 fixed; anchor retention period needs legal sign-off) |
 | B2 | Independent penetration test of the deployed staging stack (scope §5 of the threat model) | ⛔ | external vendor |
 | B3 | Cryptographic review of `ObjectCipher`, `SealingKeyRing`, `MasterKeyXmlEncryptor`, KMS usage | ⛔ | external reviewer |
 | B4 | Production uses KMS master key (`Platform:KmsKeyId`) and an absence-proof delay ≥ 30 min; process refuses to start otherwise | ✅ code + test | `ProductionGuards`, `ProductionGuardsTests` |

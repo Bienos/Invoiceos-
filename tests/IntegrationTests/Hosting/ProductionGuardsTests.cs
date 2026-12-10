@@ -30,8 +30,34 @@ public class ProductionGuardsTests
             _inner.UnwrapAsync(wrappedKey, masterKeyRef, context, ct);
     }
 
-    private static ServiceProvider Services(IMasterKeyProvider keys, int absenceMinutes) =>
-        new ServiceCollection().AddSingleton(keys).AddSingleton(new SubmissionPolicy(TimeSpan.FromMinutes(absenceMinutes))).BuildServiceProvider();
+    private static ServiceProvider Services(IMasterKeyProvider keys, int absenceMinutes, InvoiceOS.Infrastructure.Audit.IAuditAnchorSink? anchors = null)
+    {
+        var sc = new ServiceCollection().AddSingleton(keys).AddSingleton(new SubmissionPolicy(TimeSpan.FromMinutes(absenceMinutes)));
+        if (anchors is not null) sc.AddSingleton(anchors);
+        return sc.BuildServiceProvider();
+    }
+
+    private sealed class WormLike : InvoiceOS.Infrastructure.Audit.IAuditAnchorSink
+    {
+        public string Kind => "S3_OBJECT_LOCK";
+        public bool IsWorm => true;
+        public Task<string> WriteAsync(InvoiceOS.Infrastructure.Audit.AuditAnchor anchor, CancellationToken ct) => throw new NotSupportedException();
+        public IAsyncEnumerable<InvoiceOS.Infrastructure.Audit.AnchorRead> ListAsync(Guid? tenant, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void Production_worker_requires_a_worm_audit_anchor_sink()
+    {
+        var prod = new Env(Environments.Production);
+        Assert.Contains("audit anchor", Assert.Throws<InvalidOperationException>(() =>
+            ProductionGuards.Enforce(Services(new KmsLike(), 60), prod, requireAuditAnchor: true)).Message);
+        var file = new InvoiceOS.Infrastructure.Audit.FileAnchorSink(Path.GetTempPath());
+        Assert.Contains("audit anchor", Assert.Throws<InvalidOperationException>(() =>
+            ProductionGuards.Enforce(Services(new KmsLike(), 60, file), prod, requireAuditAnchor: true)).Message);
+        ProductionGuards.Enforce(Services(new KmsLike(), 60, new WormLike()), prod, requireAuditAnchor: true);
+        ProductionGuards.Enforce(Services(new KmsLike(), 60), prod); // the API does not anchor
+        ProductionGuards.Enforce(Services(new KmsLike(), 0, file), new Env(Environments.Development), requireAuditAnchor: true);
+    }
 
     [Fact]
     public void Production_refuses_local_master_key_and_short_absence_proof_delay()

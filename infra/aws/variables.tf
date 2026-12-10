@@ -352,6 +352,15 @@ variable "db_performance_insights_retention_days" {
 # ---------------------------------------------------------------------------------------------------------------------
 # Storage, logs, registry
 # ---------------------------------------------------------------------------------------------------------------------
+variable "audit_anchor_retention_days" {
+  description = "COMPLIANCE-mode Object Lock retention of each audit anchor, in days. Irreversible per object; decide with legal counsel (no default)."
+  type        = number
+  validation {
+    condition     = var.audit_anchor_retention_days >= 1 && var.audit_anchor_retention_days <= 36500 && floor(var.audit_anchor_retention_days) == var.audit_anchor_retention_days
+    error_message = "audit_anchor_retention_days must be a whole number of days between 1 and 36500."
+  }
+}
+
 variable "log_retention_days" {
   description = "CloudWatch Logs retention for application, flow, WAF and database logs."
   type        = number
