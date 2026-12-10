@@ -35,6 +35,8 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       INVOICEOS_TEST_PG_ADMIN: "Host=127.0.0.1;Port=55499;Username=postgres;Password=synthetic-ci-only;Database=postgres"
+      # Lets tests run server-version tools (pg_dump) inside the service container via docker exec (BackupRoleTests).
+      INVOICEOS_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

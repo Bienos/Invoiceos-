@@ -159,12 +159,25 @@ public sealed class PostgresFixture : IAsyncLifetime
         return (await c.QueryAsync<T>(sql, param)).ToList();
     }
 
-    /// <summary>Runs a command inside the database container (e.g. pg_dump of the same major version). Null with an external server.</summary>
+    /// <summary>Runs a command inside the database container (e.g. pg_dump of the same major version). Null with an external server unless
+    /// INVOICEOS_TEST_PG_CONTAINER names its container.</summary>
     public async Task<(long ExitCode, string Stdout, string Stderr)?> ExecInDatabaseContainerAsync(IList<string> command, CancellationToken ct)
     {
-        if (_container is null) return null;
-        var r = await _container.ExecAsync(command, ct);
-        return (r.ExitCode ?? -1, r.Stdout, r.Stderr);
+        if (_container is not null)
+        {
+            var r = await _container.ExecAsync(command, ct);
+            return (r.ExitCode ?? -1, r.Stdout, r.Stderr);
+        }
+        // External server (CI service container): docker exec into the container named by INVOICEOS_TEST_PG_CONTAINER.
+        var id = Environment.GetEnvironmentVariable("INVOICEOS_TEST_PG_CONTAINER");
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        var psi = new System.Diagnostics.ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var a in new[] { "exec", id }.Concat(command)) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var stdout = p.StandardOutput.ReadToEndAsync(ct);
+        var stderr = p.StandardError.ReadToEndAsync(ct);
+        await p.WaitForExitAsync(ct);
+        return (p.ExitCode, await stdout, await stderr);
     }
 
     public async Task AdminExecAsync(string sql, object? param = null)
