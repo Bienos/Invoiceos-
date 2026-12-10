@@ -159,6 +159,14 @@ public sealed class PostgresFixture : IAsyncLifetime
         return (await c.QueryAsync<T>(sql, param)).ToList();
     }
 
+    /// <summary>Runs a command inside the database container (e.g. pg_dump of the same major version). Null with an external server.</summary>
+    public async Task<(long ExitCode, string Stdout, string Stderr)?> ExecInDatabaseContainerAsync(IList<string> command, CancellationToken ct)
+    {
+        if (_container is null) return null;
+        var r = await _container.ExecAsync(command, ct);
+        return (r.ExitCode ?? -1, r.Stdout, r.Stderr);
+    }
+
     public async Task AdminExecAsync(string sql, object? param = null)
     {
         await using var c = new NpgsqlConnection(AdminDbConnectionString);

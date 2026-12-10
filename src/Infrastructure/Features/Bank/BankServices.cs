@@ -264,12 +264,11 @@ public sealed class BankImportProcessor(ObjectStorage storage)
             var statementId = Guid.CreateVersion7();
             var iban = section.AccountIban;
             await s.ExecuteAsync("""
-                INSERT INTO app.bank_statements (tenant_id, company_id, id, snapshot_id, format, account_iban_masked, account_iban_sha256, transaction_count)
-                VALUES (app.tenant_id(), @companyId, @statementId, @snapshot, @format, @masked, @ibanHash, @count)
+                INSERT INTO app.bank_statements (tenant_id, company_id, id, snapshot_id, format, account_iban_masked, transaction_count)
+                VALUES (app.tenant_id(), @companyId, @statementId, @snapshot, @format, @masked, @count)
                 """, new
             {
                 companyId, statementId, snapshot, format = parsed.Format, masked = iban is null ? null : BankService.MaskAccount(iban),
-                ibanHash = iban is null ? null : System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(iban.ToUpperInvariant())),
                 count = section.Transactions.Count,
             });
             var tx = section.Transactions;

@@ -11,7 +11,8 @@ operators/pipeline). `$OWNER_URL` = `invoiceos_owner`. Never paste secrets into 
 
 | Identity | Can | Must not be used for |
 |---|---|---|
-| admin (superuser / RDS master) | bootstrap roles, `pg_dump`, `pg_restore`, emergency fixes | runtime |
+| admin (superuser / RDS master) | bootstrap roles, `pg_restore`, emergency fixes | runtime, routine backups |
+| `invoiceos_backup` (optional, created by `bootstrap-roles` when `Bootstrap__Passwords__Backup` is set) | `pg_dump` (read-only, `BYPASSRLS`, member of `pg_read_all_data`, every transaction read-only) | writes, DDL, restore, runtime |
 | `invoiceos_owner` | migrations (DDL), owner-policy fixes on `jobs`, `outage_declarations` | `pg_dump` (fails, see §2.1), runtime |
 | `invoiceos_app` / `invoiceos_worker` / `invoiceos_gw_*` | runtime only | operator SQL |
 
@@ -22,11 +23,13 @@ Drilled on 2026-12-09 against PostgreSQL 17.12 (`postgres:17-alpine`, pinned dig
 dataset: docs/operations/drills/2026-12-restore-drill.md.
 
 ```bash
-pg_dump  --dbname "$ADMIN_URL" -Fc -f invoiceos-$(date -u +%Y%m%dT%H%MZ).dump     # custom format, includes RLS policies, triggers, grants
+pg_dump  --dbname "$BACKUP_URL" -Fc -f invoiceos-$(date -u +%Y%m%dT%H%MZ).dump     # custom format, includes RLS policies, triggers, grants
 sha256sum invoiceos-*.dump > invoiceos.dump.sha256                                # store next to the dump
 ```
 Rules learned in the drill:
-- **Dump with a superuser/BYPASSRLS identity.** As `invoiceos_owner`, `pg_dump` fails with `query would be affected by row-level
+- **Dump as `invoiceos_backup`** (no superuser needed; verified on Compose 2026-12-10: data of 60 tables, 216/216 document rows;
+  `BackupRoleTests`). Whether the RDS master user may grant `BYPASSRLS` is **not verified** (no AWS account used); if it cannot, use
+  the master user for dumps until it is confirmed. Earlier rule: **dump with a superuser/BYPASSRLS identity.** As `invoiceos_owner`, `pg_dump` fails with `query would be affected by row-level
   security policy for table "ai_suggestions"`. Worse: with `--enable-row-security` the owner dump **silently omits all rows** of
   FORCE-RLS tables without an owner policy (drill: 0 of 250 document rows). Never use `--enable-row-security` for backups.
 - `pg_dump` does not include roles. Back up globals separately **without passwords**:
@@ -57,7 +60,7 @@ Post-restore verification (drill scripts: `verify_admin.sql`, `verify_app.sql` i
    existed and were lost with the restore; record the seq range in the incident log. Do not start the worker before the report is
    reviewed (its next run anchors the restored head).
 4. `InvoiceOS.Migrator migrate` prints `Migrations: 0 applied, N already present.`
-5. `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname LIKE 'invoiceos_%'`: runtime roles are `f,f`.
+5. `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname LIKE 'invoiceos_%'`: runtime roles are `f,f`; only `invoiceos_backup` (if created) is `f,t`.
 
 ### 2.3 Object storage (blobs): *not drilled*
 - The DB stores only metadata (`app.objects.storage_key`, `sha256`, `key_id`). The ciphertext lives in the blob store

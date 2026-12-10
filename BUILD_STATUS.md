@@ -170,6 +170,10 @@ not yet measured on RDS/Fargate.
   verifier reports erased offices' anchors as erased. Also fixed: setting `legal_hold` on a document always failed (stored generated
   column `invoice_number_lc` is NULL in a BEFORE trigger). `TenantErasureTests` (2); integration 105/105, unit 158/158, E2E 7/7; CLI checked on Compose (propose, four-eyes refusal, reject, cancel, list).
   Not done: age-based retention of single documents/invoices, single-person erasure, OIDC-provider accounts, backup copies.
+- Privacy/ops fixes (migration 0031, 2026-12-10): the never-read, reversible unsalted IBAN hash column
+  `bank_statements.account_iban_sha256` was dropped (privacy R-6). Optional backup role `invoiceos_backup` (read-only,
+  BYPASSRLS, `pg_read_all_data`, default read-only transactions) created by `bootstrap-roles` when a backup password is set
+  (Compose and Terraform secret `db/backup`); `BackupRoleTests` dumps with it; Compose dump contained all 216 document rows.
 - Sync retry after partial persistence creates a new snapshot id (documents deduplicate on the KSeF-number unique index).
 - Server-side sessions (F-10, fixed): every login opens a row in `app.user_sessions` (migration 0021, ≤ 24 h, RLS-forced, reachable
   only through SECURITY DEFINER functions); each `/api` request checks it, so a copied cookie stops working after logout, after
@@ -194,7 +198,7 @@ not yet measured on RDS/Fargate.
   current tenant key decrypt-only and adds a new active key, audited. Old objects stay readable (`KeyRotationTests`, `MasterKeyRingTests`).
   Not done: object re-encryption, key destruction, re-wrap of Data Protection keys (they unwrap via the ring; runbook §5.2).
 - Open security/operations items from the threat model and runbooks: no S3 blob adapter (G-2; EFS reference deployment), no external
-  `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set), IBAN hash unsalted, `pg_dump` needs a BYPASSRLS/superuser role.
+  `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set). `pg_dump` uses the optional read-only `invoiceos_backup` role (BYPASSRLS; RDS support for granting BYPASSRLS not verified).
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
   audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.
@@ -220,6 +224,6 @@ not yet measured on RDS/Fargate.
 - Gateway export payload retention: 24 h (sealed at rest, purged by the read gateway).
 
 ## Next work
-Open items in the Known gaps list (age-based document retention, operator UI, metrics, IBAN hash salt, backup role);
+Open items in the Known gaps list (age-based document retention, operator UI, metrics);
 legal grace period for office erasure; legal retention for audit anchors;
 product approval of the document-allowance tolerance; everything in `docs/release/release-checklist.md` that needs external parties.

@@ -21,6 +21,8 @@ locals {
     gw-read  = "invoiceos_gw_read"
     gw-write = "invoiceos_gw_write"
     sim      = "invoiceos_sim"
+    # Read-only BYPASSRLS identity for pg_dump (runbook §2.1); used by backup jobs only, never by a service.
+    backup = "invoiceos_backup"
   }
 
   secret_defs = merge(

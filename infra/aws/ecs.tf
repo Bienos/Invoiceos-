@@ -227,6 +227,7 @@ locals {
         Bootstrap__Passwords__GatewayRead  = local.db_pass["gw-read"]
         Bootstrap__Passwords__GatewayWrite = local.db_pass["gw-write"]
         Bootstrap__Passwords__Simulator    = local.db_pass["sim"]
+        Bootstrap__Passwords__Backup       = local.db_pass["backup"]
       }
       secret_arns = concat([aws_db_instance.this.master_user_secret[0].secret_arn], values(local.sdb))
       efs         = null

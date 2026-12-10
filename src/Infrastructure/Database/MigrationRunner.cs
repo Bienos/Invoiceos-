@@ -92,7 +92,8 @@ public static class MigrationRunner
     }
 }
 
-public sealed record RolePasswords(string Owner, string App, string Worker, string GatewayRead, string GatewayWrite, string Simulator);
+/// <summary>Role passwords for bootstrap. <paramref name="Backup"/> is optional: when given, the read-only BYPASSRLS backup role is created.</summary>
+public sealed record RolePasswords(string Owner, string App, string Worker, string GatewayRead, string GatewayWrite, string Simulator, string? Backup = null);
 
 /// <summary>Creates/updates the database roles. Run with an administrative identity, once per environment.</summary>
 public static class RoleBootstrapper
@@ -108,9 +109,10 @@ public static class RoleBootstrapper
         await using (var cmd = new NpgsqlCommand(
             "SELECT set_config('bootstrap.owner_password', $1, true), set_config('bootstrap.app_password', $2, true), " +
             "set_config('bootstrap.worker_password', $3, true), set_config('bootstrap.gw_read_password', $4, true), " +
-            "set_config('bootstrap.gw_write_password', $5, true), set_config('bootstrap.sim_password', $6, true)", conn, tx))
+            "set_config('bootstrap.gw_write_password', $5, true), set_config('bootstrap.sim_password', $6, true), " +
+            "set_config('bootstrap.backup_password', $7, true)", conn, tx))
         {
-            foreach (var p in new[] { pw.Owner, pw.App, pw.Worker, pw.GatewayRead, pw.GatewayWrite, pw.Simulator })
+            foreach (var p in new[] { pw.Owner, pw.App, pw.Worker, pw.GatewayRead, pw.GatewayWrite, pw.Simulator, pw.Backup ?? "" })
                 cmd.Parameters.Add(new NpgsqlParameter { Value = p });
             await cmd.ExecuteNonQueryAsync(ct);
         }

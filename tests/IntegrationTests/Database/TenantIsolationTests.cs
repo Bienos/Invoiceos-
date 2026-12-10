@@ -34,8 +34,21 @@ public class TenantIsolationTests(PostgresFixture db)
     [Fact]
     public async Task Runtime_roles_are_not_superuser_and_cannot_bypass_rls_and_all_tenant_tables_are_forced()
     {
-        var bypass = await db.AdminScalarAsync<long>("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'invoiceos_%' AND (rolsuper OR rolbypassrls OR rolcreaterole)");
-        Assert.Equal(0, bypass);
+        // No invoiceos role is superuser or can create roles; only the optional read-only backup role (pg_dump) bypasses RLS.
+        var bypass = await db.AdminScalarAsync<string>("""
+            SELECT coalesce(string_agg(rolname, ','), '') FROM pg_roles WHERE rolname LIKE 'invoiceos_%'
+              AND (rolsuper OR rolcreaterole OR (rolbypassrls AND rolname <> 'invoiceos_backup'))
+            """);
+        Assert.Equal("", bypass);
+        // No runtime role can reach the backup role's rights through membership.
+        var inherited = await db.AdminScalarAsync<long>("""
+            SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles g ON g.oid = m.member
+            WHERE r.rolname IN ('invoiceos_backup', 'pg_read_all_data', 'pg_write_all_data') AND g.rolname LIKE 'invoiceos_%' AND g.rolname <> 'invoiceos_backup'
+            """);
+        Assert.Equal(0, inherited);
+        // If the backup role exists, its sessions are read-only by default.
+        var backupConfig = await db.AdminScalarAsync<string?>("SELECT array_to_string(rolconfig, ',') FROM pg_roles WHERE rolname = 'invoiceos_backup'");
+        if (backupConfig is not null) Assert.Contains("default_transaction_read_only=on", backupConfig);
         var notForced = await db.AdminScalarAsync<string>("""
             SELECT coalesce(string_agg(c.relname, ','), '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = 'app' AND c.relkind = 'r' AND NOT c.relforcerowsecurity

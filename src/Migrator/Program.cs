@@ -19,9 +19,11 @@ try
         {
             var admin = Required(cfg, "Bootstrap:AdminConnectionString");
             var p = cfg.GetSection("Bootstrap:Passwords");
-            var pw = new RolePasswords(Pw(p, "Owner"), Pw(p, "App"), Pw(p, "Worker"), Pw(p, "GatewayRead"), Pw(p, "GatewayWrite"), Pw(p, "Simulator"));
+            var pw = new RolePasswords(Pw(p, "Owner"), Pw(p, "App"), Pw(p, "Worker"), Pw(p, "GatewayRead"), Pw(p, "GatewayWrite"), Pw(p, "Simulator"),
+                p["Backup"] is { Length: > 0 } ? Pw(p, "Backup") : null);
             await RoleBootstrapper.BootstrapAsync(admin, pw, cts.Token);
-            Console.WriteLine("Roles bootstrapped: invoiceos_owner, invoiceos_app, invoiceos_worker, invoiceos_gw_read, invoiceos_gw_write, invoiceos_sim.");
+            Console.WriteLine("Roles bootstrapped: invoiceos_owner, invoiceos_app, invoiceos_worker, invoiceos_gw_read, invoiceos_gw_write, invoiceos_sim" +
+                (pw.Backup is null ? "." : ", invoiceos_backup (read-only, BYPASSRLS)."));
             return 0;
         }
         case "migrate":
