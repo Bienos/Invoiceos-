@@ -83,6 +83,7 @@ public static class DependencyInjection
         });
         services.AddSingleton<TenantKeyRing>();
         services.AddSingleton<MasterKeyRewrapper>();
+        services.AddSingleton<StorageConsistencyCheck>();
         services.AddSingleton<IBlobStore>(_ => new FileSystemBlobStore(platform.StorageRoot));
         services.AddSingleton<ObjectStorage>();
 

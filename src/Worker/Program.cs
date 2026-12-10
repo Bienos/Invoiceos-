@@ -13,5 +13,20 @@ builder.Services.AddHostedService<WorkerLoop>();
 builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
 var host = builder.Build();
 ProductionGuards.Enforce(host.Services, builder.Environment); // same production checks as the API
+if (args.Length > 0 && args[0] == "--check-storage")
+{
+    // Post-restore blob/DB consistency check (runbook §3): read-only; exit 0 when consistent, 1 on missing or corrupted objects.
+    var sample = 50;
+    Guid? tenant = null;
+    for (var i = 1; i < args.Length; i++)
+    {
+        if (args[i] == "--sample" && i + 1 < args.Length && int.TryParse(args[i + 1], System.Globalization.CultureInfo.InvariantCulture, out var n) && n is >= 0 and <= 100_000) { sample = n; i++; }
+        else if (args[i] == "--tenant" && i + 1 < args.Length && Guid.TryParse(args[i + 1], out var t)) { tenant = t; i++; }
+        else { Console.Error.WriteLine("usage: --check-storage [--sample N (0-100000, default 50)] [--tenant <office id>]"); return 2; }
+    }
+    var report = await host.Services.GetRequiredService<InvoiceOS.Infrastructure.Storage.StorageConsistencyCheck>().RunAsync(sample, tenant, CancellationToken.None);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true }));
+    return report.Ok ? 0 : 1;
+}
 host.Run();
 return 0;

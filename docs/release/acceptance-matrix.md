@@ -79,7 +79,7 @@ Exact latest results are recorded in `BUILD_STATUS.md`; this matrix names the ev
 | Subscription | Monthly document volume allowance | Gap | computed for display, not enforced |
 | Subscription | No card storage | Verified by design | hosted checkout; inbox stores only ids and payload hash |
 | Operations | No secrets/payload in logs | Verified (partial) | redaction tests in `CommonTests`; worker logs only codes; full log audit is part of the pentest |
-| Operations | Restore/rollback drill | Verified locally | `docs/operations/drills/2026-12-restore-drill.md`; platform PITR not drilled |
+| Operations | Restore/rollback drill | Verified locally | `docs/operations/drills/2026-12-restore-drill.md`; post-restore `--check-storage` (OPS-1, `StorageConsistencyCheckTests`); platform PITR not drilled |
 | Operations | Health and alerting | Implemented, partially | health endpoints; CloudWatch alarms in `infra/aws/monitoring.tf` incl. job backlog age, silent worker and dead jobs; worker heartbeat health check (`WorkerHealthTests`, Terraform test); gateway `--healthcheck` probe (`GatewayHealthProbeTests`) |
 | Operations | Measured latency/throughput/cost | Verified locally | `docs/perf/benchmark-report.md`, `docs/perf/cost-model.md` |
 | Operations | Vulnerability scans | Implemented | CI jobs `security`, `images`, `codeql`, npm audit, vulnerable NuGet |

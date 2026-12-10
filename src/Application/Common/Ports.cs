@@ -10,6 +10,13 @@ public enum AdapterMode
 }
 
 /// <summary>Raw blob storage backend (bytes are already encrypted when they reach it).</summary>
+/// <summary>Optional capability of a blob store: enumerate stored keys (post-restore consistency check, runbook §3).</summary>
+public interface IBlobListing
+{
+    /// <summary>Keys under <paramref name="prefix"/>, including leftover temporary uploads (reported separately by the check).</summary>
+    IAsyncEnumerable<string> ListKeysAsync(string prefix, CancellationToken ct);
+}
+
 public interface IBlobStore
 {
     Task PutAsync(string key, Stream content, CancellationToken ct);

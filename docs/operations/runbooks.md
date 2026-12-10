@@ -58,8 +58,14 @@ Post-restore verification (drill scripts: `verify_admin.sql`, `verify_app.sql` i
 - A DB restore to time T needs blobs **at least as new as T**. Blobs are write-once (`PutAsync`; no delete in `IBlobStore`), so a
   blob backup taken **after** the DB backup is consistent. Requirement for AWS: S3 versioning plus Object Lock or a separate backup
   account, and a restore order of **blobs first, then DB**.
-- Post-restore blob check (to implement as a tool, gap OPS-1): for a sample of `app.objects`, decrypt through the API download
-  endpoint and compare the SHA-256 with `objects.sha256`.
+- **Post-restore blob check (gap OPS-1 fixed, migration 0028):** run the worker image once with the worker's configuration:
+  `dotnet InvoiceOS.Worker.dll --check-storage [--sample N] [--tenant <office id>]` (Compose: `docker compose run --rm --no-deps
+  worker --check-storage --sample 200`). Read-only. It checks that every `app.objects` row has its blob (rows erased by retention,
+  `app.object_erasures`, are skipped), decrypts a random sample of N objects (default 50, 0 = existence only) and compares the SHA-256
+  and size recorded at write time, and lists blobs with no row (orphans) and leftover `.tmp-` uploads. Output is a JSON report with
+  counts and at most 200 object ids. **Exit 1** on any missing blob or failed decryption/hash: stop and restore again (blobs first,
+  then DB). Orphans alone exit 0; they are expected when blobs were backed up after the DB. Deleting orphans is a manual decision.
+  Tests: `StorageConsistencyCheckTests`; run on the Compose stack 2026-12-10 (106 objects, 20 sampled, exit 0).
 - Tenant keys are in the DB (`app.tenant_keys`, wrapped). **The master key must be available**: restoring the DB without the master key
   that wrapped those keys makes every blob unreadable. Back up the master key reference, not the key. In KMS, the key must never be
   scheduled for deletion while backups that depend on it exist.
@@ -243,7 +249,7 @@ InvoiceOS.Migrator outage-list
 ## 8. Gap register (operations)
 | Id | Gap |
 |---|---|
-| OPS-1 | No blob/DB consistency check tool after restore. |
+| OPS-1 | Fixed (migration 0028): `--check-storage` command of the worker image (§3). No automatic orphan clean-up. |
 | OPS-2 | Fixed: `--revoke-dataprotection-keys "<reason>"` command of the API image (§5.1). Instances must be restarted afterwards. |
 | OPS-3 | Fixed (migration 0027): retired master keys are decrypt-only via `MasterKeyRing`; the worker re-wraps tenant data keys hourly (§5.2). Data Protection keys are not re-wrapped; removal of a retired key before they expire is not verified. |
 | OPS-4 | Fixed (migration 0027): API/UI rotation by `OfficeSecurityManage` (§5.3). No re-encryption of existing objects, no key destruction. |

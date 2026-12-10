@@ -5,7 +5,7 @@ using InvoiceOS.Infrastructure.Database;
 namespace InvoiceOS.Infrastructure.Storage;
 
 /// <summary>Filesystem blob store for local development, tests and single-node customer-managed deployments.</summary>
-public sealed class FileSystemBlobStore : IBlobStore
+public sealed class FileSystemBlobStore : IBlobStore, IBlobListing
 {
     private readonly string _root;
     public string Name => "filesystem";
@@ -49,6 +49,18 @@ public sealed class FileSystemBlobStore : IBlobStore
         var path = PathFor(key);
         File.Delete(path); // no exception when the file does not exist
         return Task.CompletedTask;
+    }
+
+    public async IAsyncEnumerable<string> ListKeysAsync(string prefix, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var dir = Path.Combine(_root, prefix.TrimEnd('/'));
+        if (!Directory.Exists(dir)) yield break;
+        foreach (var f in Directory.EnumerateFiles(dir, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+        {
+            ct.ThrowIfCancellationRequested();
+            yield return Path.GetRelativePath(_root, f).Replace(Path.DirectorySeparatorChar, '/');
+        }
+        await Task.CompletedTask;
     }
 }
 
