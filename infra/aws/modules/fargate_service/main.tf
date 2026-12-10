@@ -13,10 +13,7 @@ data "aws_partition" "current" {}
 
 locals {
   container_name = var.service_key
-  mount_points = concat(
-    [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }],
-    var.efs == null ? [] : [{ sourceVolume = "objects", containerPath = var.efs.container_path, readOnly = false }],
-  )
+  mount_points   = [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }]
   container = merge(
     {
       name                   = local.container_name
@@ -169,20 +166,6 @@ resource "aws_ecs_task_definition" "this" {
     name = "tmp"
   }
 
-  dynamic "volume" {
-    for_each = var.efs == null ? [] : [var.efs]
-    content {
-      name = "objects"
-      efs_volume_configuration {
-        file_system_id     = volume.value.file_system_id
-        transit_encryption = "ENABLED"
-        authorization_config {
-          access_point_id = volume.value.access_point_id
-          iam             = "ENABLED"
-        }
-      }
-    }
-  }
 
   tags = { Service = var.service_key }
 }

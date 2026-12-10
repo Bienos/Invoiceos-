@@ -8,7 +8,7 @@ resource use from the local benchmark (`docs/perf/benchmark-report.md`). Usage v
 ## 1. Fixed platform cost
 
 The reference stack in `infra/aws` (eu-central-1, Multi-AZ RDS, 2 API tasks, 1 worker, 2 gateways, NAT, WAF, VPC endpoints,
-EFS, KMS, CloudWatch) is estimated at **≈ 794 USD / month** with verified unit prices and assumed usage. It is dominated by
+S3, KMS, CloudWatch) is estimated at **≈ 784 USD / month** with verified unit prices and assumed usage. It is dominated by
 fixed items that do not scale with documents:
 
 | Item | USD / month | Share |
@@ -17,7 +17,7 @@ fixed items that do not scale with documents:
 | Networking (NAT ×2, interface endpoints, public IPv4) | 181 | 23 % |
 | Fargate (api ×2, worker 4 GB, gateways ×2) | 173 | 22 % |
 | ALB + WAF | 46 | 6 % |
-| Logs, alarms, secrets, KMS, ECR, EFS | 62 | 8 % |
+| Logs, alarms, secrets, KMS, ECR, S3 objects | 52 | 7 % |
 
 Non-production levers (same README): single-AZ RDS (−160), one NAT (−42), ARM64 Fargate (≈ −20 % of Fargate).
 A non-production environment is therefore roughly 550 USD / month.
@@ -49,8 +49,8 @@ Let `R` be the USD→PLN rate. **No rate is asserted here**; the example below u
 
 | Scenario | Fixed USD | Fixed PLN at R = 4.0 | Offices needed at 299 PLN | at 599 PLN | at 1 199 PLN |
 |---|---:|---:|---:|---:|---:|
-| Production stack only | 794 | 3 176 | 11 | 6 | 3 |
-| Production + non-production | 1 344 | 5 376 | 18 | 9 | 5 |
+| Production stack only | 784 | 3 136 | 11 | 6 | 3 |
+| Production + non-production | 1 334 | 5 336 | 18 | 9 | 5 |
 
 Not included and likely larger than infrastructure at small scale: support time, MFA/IdP licences (managed OIDC provider not yet
 chosen), payment-provider fees, independent security review and pentest, accounting/legal review, on-call staffing, VAT and

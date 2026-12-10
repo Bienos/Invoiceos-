@@ -64,10 +64,13 @@ Post-restore verification (drill scripts: `verify_admin.sql`, `verify_app.sql` i
 
 ### 2.3 Object storage (blobs): *not drilled*
 - The DB stores only metadata (`app.objects.storage_key`, `sha256`, `key_id`). The ciphertext lives in the blob store
-  (`FileSystemBlobStore` locally; an S3 adapter **does not exist yet**, gap G-2).
-- A DB restore to time T needs blobs **at least as new as T**. Blobs are write-once (`PutAsync`; no delete in `IBlobStore`), so a
-  blob backup taken **after** the DB backup is consistent. Requirement for AWS: S3 versioning plus Object Lock or a separate backup
-  account, and a restore order of **blobs first, then DB**.
+  (`FileSystemBlobStore` locally; `S3BlobStore` in the AWS reference: versioned bucket, deleted objects kept as noncurrent versions for
+  `object_store_noncurrent_version_days`, default 35).
+- A DB restore to time T needs blobs **at least as new as T**. Blobs are write-once (`PutAsync` never overwrites a key); the worker
+  deletes blobs only for office erasure, expired exports and after re-encryption (the old key's blob). A DB restored to T may
+  therefore reference a blob deleted after T: on AWS, restore that blob from its noncurrent S3 version (kept
+  `object_store_noncurrent_version_days`, default 35) before starting the services, then run the blob check below. Restore order:
+  **blobs first, then DB**. A separate backup account (or Object Lock) is not deployed; it is a release decision.
 - **Post-restore blob check (gap OPS-1 fixed, migration 0028):** run the worker image once with the worker's configuration:
   `dotnet InvoiceOS.Worker.dll --check-storage [--sample N] [--tenant <office id>]` (Compose: `docker compose run --rm --no-deps
   worker --check-storage --sample 200`). Read-only. It checks that every `app.objects` row has its blob (rows erased by retention,

@@ -112,16 +112,6 @@ variable "attach_task_policy" {
   default     = false
 }
 
-variable "efs" {
-  description = "Encrypted object store mount (EFS access point), or null."
-  type = object({
-    file_system_id  = string
-    access_point_id = string
-    container_path  = string
-  })
-  default = null
-}
-
 variable "desired_count" {
   description = "Number of tasks of the ECS service; null = task definition only (one-off tasks such as the migrator)."
   type        = number

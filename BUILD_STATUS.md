@@ -19,7 +19,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
 | WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
 | WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (10/10, axe 0 violations, no CSP violations; includes UI invoice issuance to the DEMO KSeF simulator, two-user four-eyes approval of a chart of accounts and rule set, and office key rotation); benchmarks measured (`docs/perf/benchmark-report.md`) |
-| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI runs on GitHub on every push: all 11 jobs green in run 48511274340 (commit 40bedc1, 2026-12-10; audit anchoring) — .NET build/unit/integration, web, CodeQL ×2, Terraform, secret/vuln/IaC scan + SBOM, 5 container image builds with Trivy gate (earlier runs failed that gate on glibc CVE-2026-136270, fixed by applying Ubuntu security updates in the runtime stage); `infra/aws` Terraform validated + `terraform test` 9/9 (mocked provider, never applied); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
+| WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI runs on GitHub on every push: all 11 jobs green in run 48511274340 (commit 40bedc1, 2026-12-10; audit anchoring) — .NET build/unit/integration, web, CodeQL ×2, Terraform, secret/vuln/IaC scan + SBOM, 5 container image builds with Trivy gate (earlier runs failed that gate on glibc CVE-2026-136270, fixed by applying Ubuntu security updates in the runtime stage); `infra/aws` Terraform validated + `terraform test` 11/11 (mocked provider, never applied; objects on S3, no EFS); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
 
 ## Verified results (exact commands)
 ```
@@ -217,8 +217,12 @@ not yet measured on RDS/Fargate.
 - S3 blob store (G-2, 2026-12-10): `S3BlobStore` selected by `Platform:BlobBucket` (optional prefix, SSE-KMS key); write-once with
   If-None-Match, SHA-256 checksum, missing blob = FileNotFound (so readers racing a re-encryption follow the object), idempotent delete,
   prefix listing for the storage check. `S3BlobStoreTests` (2, LocalStack): contract, plus encrypted round trip, key retirement and
-  `--check-storage` on S3; integration 113/113. The Terraform reference still uses EFS (switch not done).
-- Open security/operations items from the threat model and runbooks: Terraform reference not yet switched to the S3 blob store, no external
+  `--check-storage` on S3; integration 113/113.
+- AWS reference on S3 (2026-12-10): EFS removed from `infra/aws`; private objects bucket (SSE-KMS `data` CMK + bucket key, versioned,
+  noncurrent versions expire after `object_store_noncurrent_version_days`=35, TLS-only, PutObject only with SSE-KMS under that key,
+  public access blocked); api Get/Put + prefix List (so a missing key is 404, not 403), worker also DeleteObject, both on `objects/`.
+  Terraform test 11/11 (2 new runs); cost estimate ≈ 784 USD/month (S3 prices from the official price list, 2026-12-10).
+- Open security/operations items from the threat model and runbooks: no external
   `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set). `pg_dump` uses the optional read-only `invoiceos_backup` role (BYPASSRLS; RDS support for granting BYPASSRLS not verified).
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,

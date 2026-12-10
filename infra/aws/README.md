@@ -14,7 +14,7 @@ One environment root module (this directory) plus two small local modules:
 | `modules/network` | VPC, public/private/isolated subnets per AZ, NAT, VPC endpoints, flow logs |
 | `modules/fargate_service` | One process: task definition, own task role, own execution role, own log group, optional ECS service |
 | `kms.tf`, `secrets.tf` | CMKs per purpose, Secrets Manager containers (no values) |
-| `rds.tf`, `storage.tf` | PostgreSQL 17, EFS object store, ECR |
+| `rds.tf`, `storage.tf` | PostgreSQL 17, S3 object bucket (SSE-KMS, versioned), ECR |
 | `ecs.tf`, `security_groups.tf` | Cluster, service discovery, the six task definitions, per-process security groups |
 | `alb.tf`, `waf.tf` | Public ALB (HTTPS), access-log bucket, WAF |
 | `monitoring.tf`, `budget.tf` | Alarms, task-crash events, SNS, monthly budget |
@@ -40,11 +40,12 @@ One environment root module (this directory) plus two small local modules:
           │ worker   ├────────────┘           │     │    └───────┬───────┘
           │ no inet  ├──────────────────────────────┘            │
           └──┬───┬───┘                        │                  │
-             │   │ 2049 (TLS, IAM, access point)                 │
+             │   │ 443 via S3 gateway endpoint → objects bucket  │
  isolated ┌──▼───▼──────────────────────────────▼──────────────────▼──┐
- subnets  │ RDS PostgreSQL 17 (5432, TLS forced)   EFS object store  │  no internet route
+ subnets  │ RDS PostgreSQL 17 (5432, TLS forced)                     │  no internet route
           └──────────────────────────────────────────────────────────┘
- All tasks → VPC endpoints (ECR api/dkr, Logs, Secrets Manager, KMS) and the S3 gateway endpoint (ECR layers); flow logs on.
+ All tasks → VPC endpoints (ECR api/dkr, Logs, Secrets Manager, KMS) and the S3 gateway endpoint (ECR layers; objects bucket for
+ api and worker); flow logs on.
 ```
 
 ### What each process may reach (security groups + IAM)
@@ -52,14 +53,14 @@ One environment root module (this directory) plus two small local modules:
 | Process | Inbound | Outbound | Runtime IAM (task role) | Secrets (execution role, injected at start) |
 |---------|---------|----------|-------------------------|---------------------------------------------|
 | ALB | 443, 80 from `alb_ingress_cidrs` | api:8080 | — | — |
-| api | ALB only | RDS, gateway-read, gateway-write, EFS, VPC endpoints, **internet 443 via NAT (OIDC provider)** | EFS mount via access point; `app` CMK encrypt/decrypt/data key | `db/app`, `auth/oidc-client-secret`, `gateway/read-hmac`, `gateway/write-hmac` (+ `platform/demo-payment-secret` only with `enable_demo_payments`) |
-| worker | none | RDS, gateway-read, gateway-write, EFS, VPC endpoints — **no internet** | same as api | `db/worker`, both gateway HMAC secrets (+ demo payment secret if enabled) |
+| api | ALB only | RDS, gateway-read, gateway-write, VPC endpoints (incl. S3), **internet 443 via NAT (OIDC provider)** | objects bucket Get/Put + List on `objects/`; `data` CMK via S3 only; `app` CMK encrypt/decrypt with encryption context | `db/app`, `auth/oidc-client-secret`, `gateway/read-hmac`, `gateway/write-hmac` (+ `platform/demo-payment-secret` only with `enable_demo_payments`) |
+| worker | none | RDS, gateway-read, gateway-write, VPC endpoints (incl. S3) — **no internet** | same as api, plus DeleteObject on `objects/` (erasure, export expiry, re-encryption) and write-once audit anchors | `db/worker`, both gateway HMAC secrets (+ demo payment secret if enabled) |
 | gateway-read | api, worker | RDS, VPC endpoints, **internet 443 via NAT (KSeF)** | none | `db/gw-read`, `gateway/read-hmac`, `gateway/read-credential-key`, `db/sim` (only if DEMO allowed) |
 | gateway-write | api, worker | RDS, VPC endpoints, **internet 443 via NAT (KSeF)** | none | `db/gw-write`, `gateway/write-hmac`, `gateway/write-credential-key`, `db/sim` (only if DEMO allowed) |
 | migrator-migrate | none | RDS, VPC endpoints | none | `db/owner` |
 | migrator-bootstrap | none | RDS, VPC endpoints | none | RDS-managed master secret (`password` key → `PGPASSWORD`), `password` key of every `db/*` role |
 | RDS | api, worker, both gateways, migrator on 5432 | — | — | — |
-| EFS | api, worker on 2049 | — | file-system policy: only api/worker task roles, only through the access point, only over TLS | — |
+| S3 objects bucket | api, worker via the gateway endpoint | — | bucket policy: TLS only, PutObject only with SSE-KMS under the `data` CMK; public access blocked; IAM grants only api/worker on `objects/` | — |
 
 This mirrors `infra/local/compose.yaml`: one image and one database role per process, separate read/write gateways with separate
 HMAC secrets, sealing keys, database roles, task roles, execution roles and security groups. The read gateway can never read a
@@ -155,9 +156,12 @@ The migrator is not a service. The release pipeline (separate, protected workflo
   `log_parameter_max_length_on_error=0`: no SQL text and no bind parameters in logs (statements may carry financial data, NIPs, and
   `bootstrap-roles` sets passwords with `ALTER ROLE`). Connections, disconnections, lock waits and temp files are logged. Slow-query analysis
   uses Performance Insights (normalized SQL).
-- Objects: EFS (CMK `data`, TLS + IAM required, access point uid/gid 1654, daily AWS Backup via the EFS backup policy, `prevent_destroy`).
-  Objects are additionally envelope-encrypted by the application. Infrastructure never expires objects; retention and erasure are
-  application decisions. Restore drills (RDS PITR to a new instance, EFS restore from backup) are part of the runbooks and were not executed.
+- Objects: S3 bucket (`S3BlobStore`, `Platform__BlobBucket`/`BlobPrefix=objects`/`BlobKmsKeyId`): SSE-KMS with CMK `data` and a bucket
+  key, versioned, public access blocked, bucket-owner-enforced, TLS-only, `prevent_destroy`; writes use If-None-Match so an existing key
+  is never overwritten. Objects are additionally envelope-encrypted by the application. Infrastructure never expires current objects;
+  retention and erasure are application decisions. A deleted object stays recoverable as a noncurrent version for
+  `object_store_noncurrent_version_days` (default 35, then expired); this is also how long erased ciphertext lingers. Restore drills (RDS
+  PITR to a new instance, restoring a noncurrent object version) are part of the runbooks and were not executed.
 
 ## Monitoring
 
@@ -183,8 +187,9 @@ Monitoring gaps (not faked):
    KMS Encrypt/Decrypt bound to the encryption context key `invoiceos:context`, which the task-role policy requires. The provider is tested
    against an in-memory KMS stand-in only; it has **not** been exercised against AWS KMS. There is no re-wrap tool yet: data wrapped by a
    local key (e.g. a staging database restored into production) cannot be unwrapped by the KMS provider.
-2. **No S3 object-store adapter.** `IBlobStore` has only `FileSystemBlobStore`. No S3 bucket is created for objects (it would be unused);
-   EFS provides the filesystem the code supports. Replace with a private SSE-KMS, versioned, TLS-only bucket when an S3 adapter exists.
+2. **S3 object store tested against LocalStack only.** `S3BlobStore` (write-once via If-None-Match, SHA-256 checksums, SSE-KMS header,
+   404 → not found) passes its integration tests against LocalStack 4.0; it has not run against AWS S3, and the bucket policy's SSE
+   conditions have not been exercised by AWS. There is no migration from a filesystem store: this reference has never been deployed.
 3. Gateway credential-key rotation needs more than one injected key (see Secrets).
 4. Database server certificate is not verified (see Secrets).
 
@@ -220,7 +225,7 @@ The tests were mutation-checked: forcing `Gateway__ReleaseAllowsProductionSends=
 filesystem scan in the `security` job covers this directory.
 
 Not verified: `terraform plan`/`apply` against AWS, AWS-side acceptance of every argument (e.g. parameter values, WAF rule names, Container
-Insights metric availability), service behaviour on Fargate (EFS mount, secrets injection, `PGPASSWORD`), restore drills, and real costs.
+Insights metric availability), service behaviour on Fargate (S3 access through the gateway endpoint, secrets injection, `PGPASSWORD`), restore drills, and real costs.
 
 ## Estimated monthly cost (eu-central-1, on-demand, USD)
 
@@ -243,16 +248,16 @@ Savings Plans/Reserved Instances and free tiers are not included. 730 hours/mont
 | NAT gateways | 2 (one per AZ), 50 GB processed | $0.052 /h, $0.052 GB | 78.52 |
 | Public IPv4 | 2 NAT EIPs + 2 ALB addresses | $0.005 /h each | 14.60 |
 | Interface VPC endpoints | 5 endpoints × 2 AZ, 50 GB | $0.012 /h, $0.01 GB | 88.10 |
-| EFS | 50 GB Standard, 20 GB elastic-throughput reads | $0.36 GB-mo, $0.04 GB read | 18.80 |
+| S3 objects | 50 GB Standard, 1 M PUT/LIST, 5 M GET (price list 2026-12-10) | $0.0245 GB-mo, $0.0054 /1k PUT, $0.0043 /10k GET | 8.78 |
 | Secrets Manager | 14 secrets (13 + RDS master) | $0.40 /secret | 5.60 |
 | KMS | 5 CMKs (rotation adds up to 2 billed versions per key over time) | $1 /key | 5.00 |
 | ECR | 10 GB images | $0.10 GB-mo | 1.00 |
 | CloudWatch Logs | 30 GB/month ingested; ~360 GB stored at 365-day retention | $0.63 GB ingest, $0.0324 GB-mo | 30.56 |
 | CloudWatch alarms | 15 standard alarms | $0.10 /alarm | 1.50 |
-| **Total (verified unit prices)** | | | **≈ 794** |
+| **Total (verified unit prices)** | | | **≈ 784** |
 
 Unverified (not in the files read, add when sizing): Container Insights metrics and performance log events (rough estimate $10–20),
-EFS AWS Backup storage, RDS Enhanced Monitoring log ingestion, Performance Insights beyond the 7-day free retention, ALB access-log
+S3 noncurrent-version storage and SSE-KMS requests (bucket key enabled), RDS Enhanced Monitoring log ingestion, Performance Insights beyond the 7-day free retention, ALB access-log
 S3 storage (cents), data transfer out. Optional egress firewall (AWS Network Firewall: one endpoint per AZ plus per-GB processing) is not
 priced because it is not deployed. Biggest levers: `db_multi_az=false` for non-production (−$146 instance, −$13.70 storage),
 `single_nat_gateway=true` (−$38 NAT, −$3.65 IPv4), `cpu_architecture="ARM64"` (Fargate ARM $0.03725 vCPU-h / $0.00409 GB-h, about −20 %).

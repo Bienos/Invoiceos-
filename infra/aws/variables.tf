@@ -377,13 +377,13 @@ variable "alb_access_log_retention_days" {
   default     = 90
 }
 
-variable "object_store_ia_transition" {
-  description = "EFS lifecycle: move encrypted objects not read for this period to Infrequent Access. Objects are never expired by infrastructure; retention/erasure is application-controlled."
-  type        = string
-  default     = "AFTER_30_DAYS"
+variable "object_store_noncurrent_version_days" {
+  description = "Days a deleted or replaced object stays recoverable as a noncurrent S3 version before expiry. Retention/erasure of current objects is application-controlled; this is only the operator recovery window."
+  type        = number
+  default     = 35
   validation {
-    condition     = contains(["AFTER_7_DAYS", "AFTER_14_DAYS", "AFTER_30_DAYS", "AFTER_60_DAYS", "AFTER_90_DAYS", "AFTER_180_DAYS", "AFTER_270_DAYS", "AFTER_365_DAYS"], var.object_store_ia_transition)
-    error_message = "object_store_ia_transition must be an EFS transition_to_ia value."
+    condition     = var.object_store_noncurrent_version_days >= 1 && var.object_store_noncurrent_version_days <= 365
+    error_message = "object_store_noncurrent_version_days must be between 1 and 365."
   }
 }
 

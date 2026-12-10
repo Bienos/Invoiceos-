@@ -101,9 +101,16 @@ resource "aws_s3_bucket_policy" "audit_anchors" {
   depends_on = [aws_s3_bucket_public_access_block.audit_anchors, aws_s3_bucket_object_lock_configuration.audit_anchors]
 }
 
-# Worker task role: the object-store/KMS permissions shared with the API plus write-once access to anchors. No delete action.
+# Worker task role: the object-store/KMS permissions shared with the API, deleting blobs (tenant erasure, export expiry, key
+# re-encryption replacing a blob), and write-once access to anchors (no delete there).
 data "aws_iam_policy_document" "worker_runtime" {
   source_policy_documents = [data.aws_iam_policy_document.objects_runtime.json]
+
+  statement {
+    sid       = "ObjectsDelete"
+    actions   = ["s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.objects.arn}/${local.object_prefix}/*"]
+  }
 
   statement {
     sid       = "AuditAnchorWriteOnceAndRead"

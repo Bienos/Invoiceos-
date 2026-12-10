@@ -4,7 +4,7 @@
 #                                       │  └─8080──▶ gateway-write ──443 (NAT)──▶ KSeF
 #                                       └─443 (NAT)──▶ OIDC provider
 #                                  worker ──8080──▶ gateway-read / gateway-write   (no internet egress)
-#   api, worker, gateways, migrator ──5432──▶ RDS        api, worker ──2049──▶ EFS (encrypted objects)
+#   api, worker, gateways, migrator ──5432──▶ RDS        api, worker ──443──▶ S3 objects bucket (gateway endpoint)
 #   every task ──443──▶ VPC endpoints (ECR, Logs, Secrets Manager, KMS) and S3 gateway endpoint (ECR layers)
 locals {
   sg_names = {
@@ -15,7 +15,6 @@ locals {
     gateway-write = "KSeF write gateway: from api and worker only"
     migrator      = "Migrator one-off tasks: no inbound"
     rds           = "RDS PostgreSQL: 5432 from InvoiceOS processes only"
-    efs           = "EFS object store: NFS from api and worker only"
   }
   task_sgs = ["api", "worker", "gateway-read", "gateway-write", "migrator"]
 }
@@ -46,8 +45,6 @@ locals {
     ["gateway-read", "rds", 5432, "Read gateway (invoiceos_gw_read, invoiceos_sim) to PostgreSQL"],
     ["gateway-write", "rds", 5432, "Write gateway (invoiceos_gw_write, invoiceos_sim) to PostgreSQL"],
     ["migrator", "rds", 5432, "Migrator (owner/bootstrap) to PostgreSQL"],
-    ["api", "efs", 2049, "API to encrypted object store"],
-    ["worker", "efs", 2049, "Worker to encrypted object store"],
   ]
 }
 
@@ -100,7 +97,7 @@ resource "aws_vpc_security_group_egress_rule" "s3_endpoint" {
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
-  description       = "ECR image layers via S3 gateway endpoint"
+  description       = "S3 via gateway endpoint (ECR image layers; object bucket for api/worker)"
 }
 
 # Internet egress through NAT, HTTPS only, and only for processes that must leave AWS:

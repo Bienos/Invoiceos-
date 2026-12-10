@@ -23,8 +23,8 @@ locals {
   gateway_read_url  = "http://gateway-read.${aws_service_discovery_private_dns_namespace.this.name}:8080/"
   gateway_write_url = "http://gateway-write.${aws_service_discovery_private_dns_namespace.this.name}:8080/"
 
-  # Object storage mount point (FileSystemBlobStore, Platform__StorageRoot), as in compose (/data/blobs).
-  storage_root = "/data/blobs"
+  # Key prefix of the encrypted blobs in the objects bucket (S3BlobStore, Platform__BlobPrefix); IAM is scoped to it.
+  object_prefix = "objects"
 
   # Database connection: TLS required by the server (rds.force_ssl=1). The connection strings themselves live in Secrets Manager.
   db_name            = "invoiceos"

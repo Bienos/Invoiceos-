@@ -144,7 +144,7 @@ run "defaults_are_safe" {
     error_message = "Only api (OIDC) and the gateways (KSeF) may egress to the internet; worker and migrator may not."
   }
   assert {
-    condition     = toset(keys(aws_vpc_security_group_ingress_rule.link)) == toset(["alb->api", "api->gateway-read", "api->gateway-write", "worker->gateway-read", "worker->gateway-write", "api->rds", "worker->rds", "gateway-read->rds", "gateway-write->rds", "migrator->rds", "api->efs", "worker->efs"])
+    condition     = toset(keys(aws_vpc_security_group_ingress_rule.link)) == toset(["alb->api", "api->gateway-read", "api->gateway-write", "worker->gateway-read", "worker->gateway-write", "api->rds", "worker->rds", "gateway-read->rds", "gateway-write->rds", "migrator->rds"])
     error_message = "Unexpected security group link."
   }
   assert {
@@ -255,7 +255,7 @@ run "audit_anchors_are_write_once_and_worker_cannot_delete" {
     error_message = "Audit anchors must default to COMPLIANCE-mode retention."
   }
   assert {
-    condition     = alltrue([for st in data.aws_iam_policy_document.worker_runtime.statement : alltrue([for a in st.actions : !startswith(a, "s3:Delete") && a != "s3:*"])]) && contains(flatten([for st in data.aws_iam_policy_document.worker_runtime.statement : st.actions]), "s3:PutObjectRetention")
+    condition     = alltrue([for st in data.aws_iam_policy_document.worker_runtime.statement : alltrue([for a in st.actions : a != "s3:*" && (!startswith(a, "s3:Delete") || (st.sid == "ObjectsDelete" && a == "s3:DeleteObject"))])]) && contains(flatten([for st in data.aws_iam_policy_document.worker_runtime.statement : st.actions]), "s3:PutObjectRetention")
     error_message = "The worker may write and lock anchors but must not delete them."
   }
   assert {
@@ -270,4 +270,45 @@ run "audit_anchor_retention_has_no_silent_default" {
     audit_anchor_retention_days = 0
   }
   expect_failures = [var.audit_anchor_retention_days]
+}
+
+run "objects_live_in_a_private_kms_encrypted_versioned_bucket" {
+  command = plan
+
+  assert {
+    condition     = local.service_defs["api"].environment["Platform__BlobPrefix"] == "objects" && local.service_defs["worker"].environment["Platform__BlobPrefix"] == "objects" && !contains(keys(local.service_defs["api"].environment), "Platform__StorageRoot")
+    error_message = "api and worker must use the S3 blob store under the objects/ prefix (no filesystem store)."
+  }
+  assert {
+    condition     = one(aws_s3_bucket_versioning.objects.versioning_configuration).status == "Enabled" && aws_s3_bucket.objects.force_destroy == false
+    error_message = "The objects bucket must be versioned and not force-destroyable."
+  }
+  assert {
+    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.objects.rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
+    error_message = "The objects bucket must default to SSE-KMS."
+  }
+  assert {
+    condition     = aws_s3_bucket_public_access_block.objects.block_public_acls && aws_s3_bucket_public_access_block.objects.block_public_policy && aws_s3_bucket_public_access_block.objects.ignore_public_acls && aws_s3_bucket_public_access_block.objects.restrict_public_buckets
+    error_message = "The objects bucket must block all public access."
+  }
+  assert {
+    condition     = contains([for st in data.aws_iam_policy_document.objects_bucket.statement : st.sid], "DenyInsecureTransport") && contains([for st in data.aws_iam_policy_document.objects_bucket.statement : st.sid], "DenyOtherEncryptionKeys")
+    error_message = "The objects bucket policy must refuse plain HTTP and other encryption keys."
+  }
+  assert {
+    condition     = !contains(flatten([for st in data.aws_iam_policy_document.objects_runtime.statement : st.actions]), "s3:DeleteObject") && contains(flatten([for st in data.aws_iam_policy_document.worker_runtime.statement : st.actions]), "s3:DeleteObject")
+    error_message = "Only the worker deletes blobs; the api reads and writes."
+  }
+  assert {
+    condition     = alltrue([for st in data.aws_iam_policy_document.objects_runtime.statement : alltrue([for a in st.actions : a != "s3:*" && a != "kms:*"])])
+    error_message = "Object-store permissions must be explicit actions."
+  }
+}
+
+run "object_recovery_window_is_bounded" {
+  command = plan
+  variables {
+    object_store_noncurrent_version_days = 0
+  }
+  expect_failures = [var.object_store_noncurrent_version_days]
 }

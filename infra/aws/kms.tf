@@ -6,7 +6,7 @@ locals {
     logs    = "CloudWatch Logs (application, VPC flow, WAF, RDS logs)"
     secrets = "Secrets Manager entries (database credentials, OIDC client secret, gateway HMAC/sealing keys, master key)"
     app     = "Application envelope-encryption master key (for the KMS master key provider; see README blocker)"
-    data    = "Object store (EFS), container images (ECR) and the alarm SNS topic"
+    data    = "Object store (S3 SSE-KMS), container images (ECR) and the alarm SNS topic"
   }
 }
 

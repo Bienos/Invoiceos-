@@ -29,7 +29,7 @@ Notation: `IT:` = `tests/IntegrationTests/...`, `UT:` = `tests/UnitTests/...`, `
 - **No KMS-backed master key provider.** Only `LocalMasterKeyProvider` (`IsProductionGrade => false`) exists. The API refuses to start
   in `Production` without a production-grade provider (`src/Api/Program.cs`, check before `UseForwardedHeaders`). The **worker has no
   such check** (`src/Worker/Program.cs`). Gap G-1.
-- **No S3 blob store.** Only `FileSystemBlobStore`. The `IBlobStore` port has no delete operation. Gap G-2.
+- ~~**No S3 blob store.**~~ Fixed (G-2): `S3BlobStore`, deployed by the AWS reference (see status table).
 - **No AWS infrastructure-as-code** in the repository (`infra/` contains only `local/`). Network isolation, TLS between services,
   security groups, WAF and egress policy are therefore **not evidenced**. Gap G-3.
 - **No metrics or traces** are emitted (no `Meter`/`ActivitySource`/OpenTelemetry). See docs/operations/observability.md.
@@ -153,7 +153,7 @@ Status after follow-up work (2026-12-09; each fix has a test): **G-1 fixed** (`A
 | Id | Severity (proposed) | Finding | Where |
 |---|---|---|---|
 | G-1 | High (release blocker for hosted prod) | No KMS-backed `IMasterKeyProvider`. The worker has no production-grade check. | `src/Infrastructure/DependencyInjection.cs`, `src/Worker/Program.cs` |
-| G-2 | High → Low | Fixed in code: `IBlobStore.DeleteAsync` (filesystem, used by retention, erasure and re-encryption) and `S3BlobStore` (write-once, SHA-256 checksums, missing = not found; `S3BlobStoreTests` against LocalStack). The AWS reference still deploys the filesystem store on EFS. | `src/Application/Common/Ports.cs` `IBlobStore`, `src/Infrastructure/Storage/S3BlobStore.cs` |
+| G-2 | High → Low | Fixed in code: `IBlobStore.DeleteAsync` (filesystem, used by retention, erasure and re-encryption) and `S3BlobStore` (write-once, SHA-256 checksums, missing = not found; `S3BlobStoreTests` against LocalStack). The AWS reference deploys it (`infra/aws/storage.tf`: SSE-KMS `data` CMK, versioned, TLS-only, SSE-KMS-only bucket policy; api Get/Put/List, worker also Delete, both limited to `objects/`; Terraform test `objects_live_in_a_private_kms_encrypted_versioned_bucket`). Not run against AWS. | `src/Application/Common/Ports.cs` `IBlobStore`, `src/Infrastructure/Storage/S3BlobStore.cs` |
 | G-3 | High | No AWS IaC. Network isolation, TLS between API/Worker and gateways, private health endpoints and backup encryption are unevidenced. | `infra/` |
 | G-4 | Medium → Low | Actor fields bound to the verified context (0022); hash-chain heads anchored hourly to S3 Object Lock (0029). Residual: un-anchored last hour; same-tenant context spoofing by a role with arbitrary SQL. | `0001_foundation.sql` `audit_chain`, `0007_security.sql` grants |
 | F-1 | Medium | Webhook inbox insert and processing are not atomic, so a failed processing is lost as `DUPLICATE` on retry. | `CommercialServices.cs` `WebhookService.ProcessAsync` |

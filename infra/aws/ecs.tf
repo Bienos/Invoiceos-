@@ -42,14 +42,31 @@ resource "aws_service_discovery_service" "gateway" {
 # Runtime (task role) permissions. Gateways and migrator need no AWS API access at runtime.
 # ---------------------------------------------------------------------------------------------------------------------
 data "aws_iam_policy_document" "objects_runtime" {
+  # api: read and write blobs. ListBucket on the prefix makes a missing key answer 404 instead of 403, which ObjectStorage
+  # relies on to follow a blob moved by key re-encryption.
   statement {
-    sid       = "MountObjectStoreViaAccessPoint"
-    actions   = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]
-    resources = [aws_efs_file_system.objects.arn]
+    sid       = "ObjectsReadWrite"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.objects.arn}/${local.object_prefix}/*"]
+  }
+  statement {
+    sid       = "ObjectsListPrefix"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.objects.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["${local.object_prefix}/*"]
+    }
+  }
+  statement {
+    sid       = "ObjectsSseKms"
+    actions   = ["kms:GenerateDataKey", "kms:Decrypt"]
+    resources = [aws_kms_key.this["data"].arn]
     condition {
       test     = "StringEquals"
-      variable = "elasticfilesystem:AccessPointArn"
-      values   = [aws_efs_access_point.objects.arn]
+      variable = "kms:ViaService"
+      values   = ["s3.${var.region}.amazonaws.com"]
     }
   }
   # AwsKmsMasterKeyProvider (Platform__KmsKeyId): tenant data keys are wrapped/unwrapped by this CMK. Every call must carry the
@@ -79,7 +96,9 @@ locals {
 
   # Shared by api and worker (compose anchor x-platform).
   platform_env = {
-    Platform__StorageRoot  = local.storage_root
+    Platform__BlobBucket   = aws_s3_bucket.objects.id
+    Platform__BlobPrefix   = local.object_prefix
+    Platform__BlobKmsKeyId = aws_kms_key.this["data"].arn
     Platform__KmsKeyId     = aws_kms_key.this["app"].arn
     Gateways__ReadBaseUrl  = local.gateway_read_url
     Gateways__WriteBaseUrl = local.gateway_write_url
@@ -97,12 +116,6 @@ locals {
     [local.s["gateway/read-hmac"], local.s["gateway/write-hmac"]],
     var.enable_demo_payments ? [local.s["platform/demo-payment-secret"]] : [],
   )
-
-  efs_mount = {
-    file_system_id  = aws_efs_file_system.objects.id
-    access_point_id = aws_efs_access_point.objects.id
-    container_path  = local.storage_root
-  }
 
   service_defs = {
     api = {
@@ -129,7 +142,6 @@ locals {
         Auth__ClientSecret = local.s["auth/oidc-client-secret"]
       })
       secret_arns = concat(local.platform_secret_arns, [local.sdb["app"], local.s["auth/oidc-client-secret"]])
-      efs         = local.efs_mount
       task_policy = data.aws_iam_policy_document.objects_runtime.json
     }
 
@@ -149,7 +161,6 @@ locals {
         Database__Worker = local.db_conn["worker"]
       })
       secret_arns = concat(local.platform_secret_arns, [local.sdb["worker"]])
-      efs         = local.efs_mount
       task_policy = data.aws_iam_policy_document.worker_runtime.json
     }
 
@@ -176,7 +187,6 @@ locals {
         [local.sdb["gw-read"], local.s["gateway/read-hmac"], local.s["gateway/read-credential-key"]],
         local.read_has_demo ? [local.sdb["sim"]] : [],
       )
-      efs         = null
       task_policy = null
     }
 
@@ -205,7 +215,6 @@ locals {
         [local.sdb["gw-write"], local.s["gateway/write-hmac"], local.s["gateway/write-credential-key"]],
         local.write_has_demo ? [local.sdb["sim"]] : [],
       )
-      efs         = null
       task_policy = null
     }
 
@@ -230,7 +239,6 @@ locals {
         Bootstrap__Passwords__Backup       = local.db_pass["backup"]
       }
       secret_arns = concat([aws_db_instance.this.master_user_secret[0].secret_arn], values(local.sdb))
-      efs         = null
       task_policy = null
     }
 
@@ -243,7 +251,6 @@ locals {
       environment = {}
       secrets     = { Database__Owner = local.db_conn["owner"] }
       secret_arns = [local.sdb["owner"]]
-      efs         = null
       task_policy = null
     }
   }
@@ -286,7 +293,6 @@ module "svc" {
   log_retention_days = var.log_retention_days
   task_policy_json   = each.value.task_policy
   attach_task_policy = contains(["api", "worker"], each.key)
-  efs                = each.value.efs
 
   desired_count        = try(var.services[each.key].desired_count, null)
   subnet_ids           = module.network.private_subnet_ids
@@ -294,5 +300,5 @@ module "svc" {
   target_group_arn     = each.key == "api" ? aws_lb_target_group.api.arn : null
   service_registry_arn = contains(["gateway-read", "gateway-write"], each.key) ? aws_service_discovery_service.gateway[each.key].arn : null
 
-  depends_on = [aws_efs_mount_target.objects, aws_lb_listener.https]
+  depends_on = [aws_lb_listener.https]
 }
