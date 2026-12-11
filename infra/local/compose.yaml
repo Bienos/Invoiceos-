@@ -83,6 +83,8 @@ services:
   migrate:
     <<: *dotnet
     image: invoiceos/migrator:local
+    # Same image as db-roles; a build section here stops Compose from trying to pull a local-only image from a registry.
+    build: { context: ../.., dockerfile: deploy/Dockerfile, target: migrator }
     command: ["migrate"]
     environment:
       Database__Owner: "Host=postgres;Database=invoiceos;Username=invoiceos_owner;Password=synthetic-owner-local-0001;Gss Encryption Mode=Disable"
