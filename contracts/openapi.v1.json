@@ -7574,7 +7574,8 @@
           "lines",
           "correctedKsefNumbers",
           "correctedInvoiceNumbers",
-          "validationIssues"
+          "validationIssues",
+          "details"
         ],
         "type": "object",
         "properties": {
@@ -7660,6 +7661,16 @@
           "validationIssues": {
             "type": "integer",
             "format": "int32"
+          },
+          "details": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisDetails"
+              }
+            ]
           }
         }
       },
@@ -10880,6 +10891,80 @@
           }
         }
       },
+      "VisAddress": {
+        "required": [
+          "countryCode",
+          "line1",
+          "line2"
+        ],
+        "type": "object",
+        "properties": {
+          "countryCode": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "line1": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "line2": {
+            "$ref": "#/components/schemas/VisValue"
+          }
+        }
+      },
+      "VisDetails": {
+        "required": [
+          "seller",
+          "buyer",
+          "payment"
+        ],
+        "type": "object",
+        "properties": {
+          "seller": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisAddress"
+              }
+            ]
+          },
+          "buyer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisAddress"
+              }
+            ]
+          },
+          "payment": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisPayment"
+              }
+            ]
+          }
+        }
+      },
+      "VisDueDate": {
+        "required": [
+          "date",
+          "description"
+        ],
+        "type": "object",
+        "properties": {
+          "date": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "description": {
+            "$ref": "#/components/schemas/VisValue"
+          }
+        }
+      },
       "VisLine": {
         "required": [
           "lineNo",
@@ -10913,6 +10998,51 @@
           },
           "beforeCorrection": {
             "type": "boolean"
+          }
+        }
+      },
+      "VisPayment": {
+        "required": [
+          "paid",
+          "paidDate",
+          "partialPaymentMarker",
+          "dueDates",
+          "formCode",
+          "formLabel",
+          "otherFormDescription",
+          "bankAccountsMasked"
+        ],
+        "type": "object",
+        "properties": {
+          "paid": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "paidDate": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "partialPaymentMarker": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "dueDates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisDueDate"
+            }
+          },
+          "formCode": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "formLabel": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "otherFormDescription": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "bankAccountsMasked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisValue"
+            }
           }
         }
       },

@@ -34,7 +34,15 @@ public sealed record VisLine(int LineNo, VisValue Description, VisValue Quantity
 public sealed record DocumentVisualization(Guid Id, string Source, string Direction, bool IsDemo, string SchemaVersion, string ParserVersion, string OriginalSha256,
     VisValue KsefNumber, VisValue InvoiceNumber, VisValue DocumentType, VisValue IssuerName, VisValue IssuerNip, VisValue BuyerName, VisValue BuyerNip,
     VisValue IssueDate, VisValue SaleDate, VisValue Currency, VisValue NetTotal, VisValue VatTotal, VisValue GrossTotal,
-    IReadOnlyList<VisLine> Lines, IReadOnlyList<string> CorrectedKsefNumbers, IReadOnlyList<string> CorrectedInvoiceNumbers, int ValidationIssues);
+    IReadOnlyList<VisLine> Lines, IReadOnlyList<string> CorrectedKsefNumbers, IReadOnlyList<string> CorrectedInvoiceNumbers, int ValidationIssues,
+    VisDetails? Details);
+/// <summary>Addresses and payment terms read at display time from the hash-verified FA(3) original (<see cref="Fa3Details"/>); null for
+/// sources without an XML original. Bank accounts are masked.</summary>
+public sealed record VisDetails(VisAddress? Seller, VisAddress? Buyer, VisPayment? Payment);
+public sealed record VisAddress(VisValue CountryCode, VisValue Line1, VisValue Line2);
+public sealed record VisDueDate(VisValue Date, VisValue Description);
+public sealed record VisPayment(VisValue Paid, VisValue PaidDate, VisValue PartialPaymentMarker, IReadOnlyList<VisDueDate> DueDates, VisValue FormCode,
+    VisValue FormLabel, VisValue OtherFormDescription, IReadOnlyList<VisValue> BankAccountsMasked);
 
 public sealed record ImportJobDto(Guid Id, string Kind, string Status, long? RowsRead, long? RowsAccepted, long? RowsRejected, string Rejections, string? ErrorCode,
     Guid? SnapshotId, DateTimeOffset CreatedAt, DateTimeOffset? FinishedAt);
@@ -124,8 +132,8 @@ public sealed class DocumentService(ObjectStorage storage)
     public async Task<DocumentVisualization> VisualizationAsync(DbSession s, Guid companyId, Guid id)
     {
         s.Context.Require(companyId, Permission.DocumentsRead);
-        var row = await s.QuerySingleOrDefaultAsync<(Guid Id, string Source, string Direction, bool IsDemo, string Normalized, byte[] Sha)>(
-            "SELECT id, source, direction, is_demo, normalized::text, original_sha256 FROM app.documents WHERE company_id = @companyId AND id = @id",
+        var row = await s.QuerySingleOrDefaultAsync<(Guid Id, string Source, string Direction, bool IsDemo, string Normalized, byte[] Sha, Guid? OriginalId)>(
+            "SELECT id, source, direction, is_demo, normalized::text, original_sha256, original_object_id FROM app.documents WHERE company_id = @companyId AND id = @id",
             new { companyId, id });
         if (row.Id == Guid.Empty) throw AppException.NotFound("Dokument");
         var d = DocumentWriter.Deserialize(row.Normalized) ?? throw new InvalidOperationException("normalized document unreadable");
@@ -133,7 +141,26 @@ public sealed class DocumentService(ObjectStorage storage)
             V(d.KsefNumber), V(d.InvoiceNumber), V(d.DocumentType), V(d.IssuerName), V(d.IssuerNip), V(d.BuyerName), V(d.BuyerNip),
             V(d.IssueDate), V(d.SaleDate), V(d.Currency), V(d.NetTotalDerived, derived: true), V(d.VatTotalDerived, derived: true), V(d.GrossTotal),
             d.Lines.OrderBy(l => l.LineNo).Select(l => new VisLine(l.LineNo, V(l.Description), V(l.Quantity), V(l.UnitNetPrice), V(l.NetAmount), V(l.VatRate), l.BeforeCorrection)).ToList(),
-            d.CorrectedKsefNumbers, d.CorrectedInvoiceNumbers, d.Issues.Count);
+            d.CorrectedKsefNumbers, d.CorrectedInvoiceNumbers, d.Issues.Count,
+            row.OriginalId is { } o && row.Source is "KSEF" or "MANUAL_XML" ? await DetailsAsync(s, companyId, o) : null);
+    }
+
+    /// <summary>Reads the original (integrity-verified by <see cref="ObjectStorage.ReadAsync"/>) and extracts addresses and payment
+    /// terms. A document that is not FA(3) XML yields null rather than an error: the normalized fields are still shown.</summary>
+    private async Task<VisDetails?> DetailsAsync(DbSession s, Guid companyId, Guid objectId)
+    {
+        using var ms = new MemoryStream();
+        await storage.ReadAsync(s, companyId, objectId, ms);
+        ms.Position = 0;
+        Fa3Details.Result? r;
+        try { r = Fa3Details.Extract(SafeXml.Load(ms)); }
+        catch (DomainException) { return null; }
+        if (r is null) return null;
+        static VisAddress? A(Fa3Address? a) => a is null ? null : new VisAddress(V(a.CountryCode), V(a.Line1), V(a.Line2));
+        var p = r.Payment;
+        return new VisDetails(A(r.Seller), A(r.Buyer), p is null ? null : new VisPayment(V(p.Paid), V(p.PaidDate), V(p.PartialPaymentMarker),
+            p.DueDates.Select(x => new VisDueDate(V(x.Date), V(x.Description))).ToList(), V(p.FormCode), V(p.FormLabel), V(p.OtherFormDescription),
+            p.BankAccountsMasked.Select(x => V(x)).ToList()));
     }
 
     internal static VisValue V<T>(FieldValue<T> f, bool derived = false) => f.Status switch

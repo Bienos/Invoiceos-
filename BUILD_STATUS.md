@@ -132,9 +132,16 @@ not yet measured on RDS/Fargate.
 - Document visualization (DROP-ONE §2): `GET /api/o/{o}/c/{c}/documents/{id}/visualization` returns only stored normalized fields,
   each with its provenance status (PRESENT / MISSING / INVALID / NOT_APPLICABLE / DERIVED; invalid raw text is never exposed). The
   web page "Wizualizacja / PDF" renders it with print CSS; "Drukuj / zapisz jako PDF" uses the browser's print dialog (no server-side
-  PDF library). It is labelled as not being the invoice nor the MF visualization and omits fields the parser does not read
-  (addresses, payment terms, annotations), so it is not a complete FA(3) visualization. No KOD I on received documents.
-  Tests: `DocumentVisualizationTests`, Vitest `decimalText`, E2E step 3 (page, axe, Chromium `page.pdf` produces a PDF).
+  PDF library). Since 2026-12-11 seller/buyer addresses (TAdres: KodKraju, AdresL1, AdresL2) and payment terms (Fa/Platnosc:
+  Zaplacono/DataZaplaty, ZnacznikZaplatyCzesciowej, TerminPlatnosci Termin or TerminOpis, FormaPlatnosci 1–7 with the XSD labels or
+  PlatnoscInna/OpisPlatnosci, RachunekBankowy/NrRB masked like bank statements) are read at view time from the hash-verified original
+  (`Fa3Details`, names checked against `schemat_FA(3)_v1-0E.xsd`; unknown form codes and bad dates are INVALID, not guessed; a
+  tampered blob fails instead of showing altered data). It is still labelled as not being the invoice nor the MF visualization and
+  omits annotations (Adnotacje), settlement (Rozliczenie), transaction terms and other FA(3) sections, so it is not a complete
+  FA(3) visualization. No KOD I on received documents.
+  Tests: `DocumentVisualizationTests` (2), `Fa3DetailsTests` (6, including XSD validation of the variants), Vitest `decimalText`,
+  E2E step 3 (page with address and payment section, axe, Chromium `page.pdf` produces a PDF). Unit 164/164, integration 124/124,
+  E2E 11/11 on a rebuilt api image.
 - Emergency Data Protection key revocation (OPS-2): `dotnet InvoiceOS.Api.dll --revoke-dataprotection-keys "<reason>"` revokes all
   keys (appended, reason recorded) and creates a new one; old cookies are refused by restarted instances
   (`ApiHostingTests.Revoking_all_data_protection_keys_invalidates_existing_cookies_and_new_logins_work`; run on the Compose stack).
@@ -244,8 +251,9 @@ not yet measured on RDS/Fargate.
 - Open security/operations items from the threat model and runbooks: no external
   `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set). `pg_dump` uses the optional read-only `invoiceos_backup` role (BYPASSRLS; RDS support for granting BYPASSRLS not verified).
 - Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
-- E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, ERP import, reconciliation + review + month-end,
-  audit; billing, automation rules and plans are covered by API integration tests, not by the browser journey.
+- E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, document visualization/PDF, ERP import,
+  reconciliation + review + month-end, audit, billing to the DEMO simulator, four-eyes chart/rule-set approval, key rotation and a
+  support request; bank matching, ERP export/confirmation, plans/payment and AI suggestions are covered by API integration tests only.
 
 ## Unavailable integrations / external blockers
 - KSeF credentials (token or certificate with an NIP context) for MF TEST/PROD: not available. The SDK adapter (`src/KsefGatewayCore/SdkKsefAdapter.cs`)

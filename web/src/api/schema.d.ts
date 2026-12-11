@@ -5180,6 +5180,7 @@ export interface components {
             correctedInvoiceNumbers: string[];
             /** Format: int32 */
             validationIssues: number;
+            details: null | components["schemas"]["VisDetails"];
         };
         ErpExportDto: {
             /** Format: uuid */
@@ -6036,6 +6037,20 @@ export interface components {
             /** Format: int32 */
             rowVersion: number;
         };
+        VisAddress: {
+            countryCode: components["schemas"]["VisValue"];
+            line1: components["schemas"]["VisValue"];
+            line2: components["schemas"]["VisValue"];
+        };
+        VisDetails: {
+            seller: null | components["schemas"]["VisAddress"];
+            buyer: null | components["schemas"]["VisAddress"];
+            payment: null | components["schemas"]["VisPayment"];
+        };
+        VisDueDate: {
+            date: components["schemas"]["VisValue"];
+            description: components["schemas"]["VisValue"];
+        };
         VisLine: {
             /** Format: int32 */
             lineNo: number;
@@ -6045,6 +6060,16 @@ export interface components {
             netAmount: components["schemas"]["VisValue"];
             vatRate: components["schemas"]["VisValue"];
             beforeCorrection: boolean;
+        };
+        VisPayment: {
+            paid: components["schemas"]["VisValue"];
+            paidDate: components["schemas"]["VisValue"];
+            partialPaymentMarker: components["schemas"]["VisValue"];
+            dueDates: components["schemas"]["VisDueDate"][];
+            formCode: components["schemas"]["VisValue"];
+            formLabel: components["schemas"]["VisValue"];
+            otherFormDescription: components["schemas"]["VisValue"];
+            bankAccountsMasked: components["schemas"]["VisValue"][];
         };
         VisValue: {
             value: null | string;

@@ -4,6 +4,7 @@ using InvoiceOS.Application.Common;
 using InvoiceOS.Domain.Common;
 using InvoiceOS.Domain.Documents;
 using InvoiceOS.Infrastructure.Features.Connect;
+using InvoiceOS.Infrastructure.Storage;
 using InvoiceOS.IntegrationTests.Support;
 using Xunit;
 
@@ -76,6 +77,7 @@ public class DocumentVisualizationTests(PostgresFixture db)
         Assert.Equal("MISSING", v.Lines[0].Quantity.Status);
         Assert.Equal("40", v.Lines[1].UnitNetPrice.Value);
         Assert.Equal("INCOMING", v.Direction);
+        Assert.Null(v.Details);                                                               // no original: no addresses or payment terms
 
         // Another office cannot read it (RLS: not found, not forbidden-with-data).
         var u2 = await db.NewUserAsync();
@@ -85,5 +87,49 @@ public class DocumentVisualizationTests(PostgresFixture db)
         Assert.Contains(ex.Kind, new[] { AppErrorKind.Forbidden, AppErrorKind.NotFoundOrForbidden });
         var ex2 = await Assert.ThrowsAsync<AppException>(() => db.App.RunAsync(PostgresFixture.OwnerContext(t2, u2, c2), s => svc.VisualizationAsync(s, c2, id), ct));
         Assert.Equal(AppErrorKind.NotFoundOrForbidden, ex2.Kind);
+    }
+
+    [Fact]
+    public async Task Addresses_and_payment_terms_come_from_the_verified_original_with_masked_accounts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var u = await db.NewUserAsync();
+        var t = await db.NewOfficeAsync(u);
+        var c = await db.NewCompanyAsync(t, u);
+        var ctx = PostgresFixture.OwnerContext(t, u, c);
+        var storage = new ObjectStorage(new FileSystemBlobStore(db.BlobRoot), db.Keys);
+        var xml = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "fixtures", "official", "invoice-template-fa-3.xml"), ct);
+        var id = Guid.CreateVersion7();
+        var json = JsonSerializer.Serialize(Doc() with { Source = SourceSystem.ManualXml }, DocumentWriter.Json);
+        var objectId = await db.App.RunAsync(ctx, async s =>
+        {
+            var obj = await storage.PutAsync(s, c, "MANUAL_XML", "application/xml", new MemoryStream(xml));
+            var snap = Guid.CreateVersion7();
+            await s.ExecuteAsync("INSERT INTO app.source_snapshots (tenant_id, company_id, id, source, coverage_status) VALUES (app.tenant_id(), @c, @snap, 'MANUAL_XML', 'COMPLETE')", new { c, snap });
+            await s.ExecuteAsync("""
+                INSERT INTO app.documents (tenant_id, company_id, id, source, snapshot_id, original_sha256, original_object_id, external_id, invoice_number, issuer_nip,
+                                           direction, gross_status, schema_version, parser_version, normalized, currency)
+                VALUES (app.tenant_id(), @c, @id, 'MANUAL_XML', @snap, @sha, @obj, @ext, 'FV/DEMO/1', '9900000001',
+                        'INCOMING', 'MISSING', 'FA (3)/1-0E', @pv, @json::jsonb, 'PLN')
+                """, new { c, id, snap, sha = obj.Sha256, obj = obj.Id, ext = id.ToString(), pv = Fa3Parser.ParserVersion, json });
+            return obj.Id;
+        }, ct);
+
+        var svc = new DocumentService(storage);
+        var d = (await db.App.RunAsync(ctx, s => svc.VisualizationAsync(s, c, id), ct)).Details!;
+        Assert.Equal(("ul. Kwiatowa 1 m. 2", "PRESENT", "/Faktura/Podmiot1/Adres/AdresL1"), (d.Seller!.Line1.Value, d.Seller.Line1.Status, d.Seller.Line1.SourcePath));
+        Assert.Equal("ul. Polna 1", d.Buyer!.Line1.Value);
+        Assert.Equal("2026-03-15", Assert.Single(d.Payment!.DueDates).Date.Value);
+        Assert.Equal(("6", "Przelew"), (d.Payment.FormCode.Value, d.Payment.FormLabel.Value));
+        Assert.EndsWith("1111", Assert.Single(d.Payment.BankAccountsMasked).Value);
+        Assert.DoesNotContain("73111111111111111111111111", JsonSerializer.Serialize(d), StringComparison.Ordinal);
+
+        // A tampered blob fails integrity verification instead of showing altered data.
+        var key = await db.AdminScalarAsync<string>("SELECT storage_key FROM app.objects WHERE id = @objectId", new { objectId });
+        var path = Path.Combine(db.BlobRoot, key);
+        var bytes = await File.ReadAllBytesAsync(path, ct);
+        bytes[^1] ^= 0x01;
+        await File.WriteAllBytesAsync(path, bytes, ct);
+        await Assert.ThrowsAnyAsync<Exception>(() => db.App.RunAsync(ctx, s => svc.VisualizationAsync(s, c, id), ct));
     }
 }

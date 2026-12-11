@@ -41,7 +41,8 @@ function Sheet({ d }: { d: S["DocumentVisualization"] }) {
     <article className="vis-sheet" aria-label="Wizualizacja dokumentu">
       <Notice tone="warn" title="To jest wizualizacja, nie faktura">
         Widok InvoiceOS zbudowany wyłącznie z pól odczytanych ze źródła ({sourceLabels[d.source] ?? d.source}, {d.schemaVersion}, parser {d.parserVersion}).
-        Nie jest wizualizacją Ministerstwa Finansów i nie zawiera pól, których parser nie odczytuje (np. adresów, płatności, adnotacji).
+        Nie jest wizualizacją Ministerstwa Finansów i nie zawiera pól, których InvoiceOS nie odczytuje (np. adnotacji, rozliczenia, warunków transakcji).
+        {d.details ? " Adresy i warunki płatności odczytano z oryginału przy otwarciu widoku; numery rachunków są zamaskowane." : ""}
         Dokumentem jest oryginalny plik źródłowy (SHA-256 <span className="mono">{d.originalSha256}</span>).
       </Notice>
       {d.isDemo && <p><DemoTag /> Dane syntetyczne.</p>}
@@ -58,8 +59,8 @@ function Sheet({ d }: { d: S["DocumentVisualization"] }) {
         </dl>
       </header>
       <div className="vis-parties">
-        <section><h3>Sprzedawca</h3><p><Val v={d.issuerName} /></p><p>NIP: <Val v={d.issuerNip} /></p></section>
-        <section><h3>Nabywca</h3><p><Val v={d.buyerName} /></p><p>NIP: <Val v={d.buyerNip} /></p></section>
+        <section><h3>Sprzedawca</h3><p><Val v={d.issuerName} /></p><p>NIP: <Val v={d.issuerNip} /></p><Address a={d.details?.seller} shown={!!d.details} /></section>
+        <section><h3>Nabywca</h3><p><Val v={d.buyerName} /></p><p>NIP: <Val v={d.buyerNip} /></p><Address a={d.details?.buyer} shown={!!d.details} /></section>
       </div>
       {(d.correctedKsefNumbers.length > 0 || d.correctedInvoiceNumbers.length > 0) && (
         <p>Korygowane dokumenty: {[...d.correctedInvoiceNumbers, ...d.correctedKsefNumbers].join(", ")}</p>
@@ -85,7 +86,42 @@ function Sheet({ d }: { d: S["DocumentVisualization"] }) {
         <dt>Suma VAT</dt><dd><Val v={d.vatTotal} kind="amount" currency={cur} /></dd>
         <dt>Do zapłaty (brutto, P_15)</dt><dd><strong><Val v={d.grossTotal} kind="amount" currency={cur} /></strong></dd>
       </dl>
+      {d.details && <Payment p={d.details.payment} />}
       <p className="muted vis-foot">* wartość wyliczona przez InvoiceOS z pól źródła (nie występuje w źródle wprost).{d.validationIssues > 0 ? ` Uwagi walidacji źródła: ${d.validationIssues} — szczegóły na stronie dokumentu.` : ""}</p>
     </article>
+  );
+}
+
+function Address({ a, shown }: { a: S["VisAddress"] | null | undefined; shown: boolean }) {
+  if (!shown) return null;
+  if (!a) return <p className="vis-missing">Adres: brak w źródle</p>;
+  return (
+    <address className="vis-address">
+      <Val v={a.line1} />
+      {a.line2.status !== "NOT_APPLICABLE" && <><br /><Val v={a.line2} /></>}
+      <br />Kraj: <Val v={a.countryCode} />
+    </address>
+  );
+}
+
+function Payment({ p }: { p: S["VisPayment"] | null | undefined }) {
+  if (!p) return <section className="vis-payment"><h3>Płatność</h3><p className="vis-missing">Źródło nie zawiera warunków płatności.</p></section>;
+  const form = p.formCode.status !== "NOT_APPLICABLE"
+    ? <>{p.formLabel.status === "PRESENT" ? p.formLabel.value : <Val v={p.formLabel} />} (kod <Val v={p.formCode} />)</>
+    : p.otherFormDescription.status !== "NOT_APPLICABLE" ? <>inna: <Val v={p.otherFormDescription} /></> : <span className="vis-missing">brak w źródle</span>;
+  return (
+    <section className="vis-payment">
+      <h3>Płatność</h3>
+      <dl>
+        <dt>Forma płatności</dt><dd>{form}</dd>
+        <dt>Termin płatności</dt>
+        <dd>{p.dueDates.length === 0 ? <span className="vis-missing">brak w źródle</span> : p.dueDates.map((t, i) => (
+          <span key={i}>{i > 0 && "; "}{t.date.status !== "NOT_APPLICABLE" ? <Val v={t.date} kind="date" /> : t.description.status !== "NOT_APPLICABLE" ? <Val v={t.description} /> : <span className="vis-missing">bez daty</span>}</span>
+        ))}</dd>
+        {p.paid.status !== "NOT_APPLICABLE" && <><dt>Zapłacono</dt><dd>{p.paid.value === "1" ? "tak" : <Val v={p.paid} />}{p.paidDate.status !== "NOT_APPLICABLE" && <>, <Val v={p.paidDate} kind="date" /></>}</dd></>}
+        {p.partialPaymentMarker.status !== "NOT_APPLICABLE" && <><dt>Zapłata częściowa</dt><dd>{p.partialPaymentMarker.value === "1" ? "zapłacono w części" : p.partialPaymentMarker.value === "2" ? "zapłacono w całości (w częściach)" : <Val v={p.partialPaymentMarker} />}</dd></>}
+        {p.bankAccountsMasked.length > 0 && <><dt>Rachunek</dt><dd className="mono">{p.bankAccountsMasked.map((a, i) => <span key={i}>{i > 0 && ", "}<Val v={a} /></span>)}</dd></>}
+      </dl>
+    </section>
   );
 }

@@ -244,6 +244,10 @@ details > summary { cursor: pointer; }
 .vis-dates dt, .vis-totals dt { color: var(--muted); }
 .vis-dates dd, .vis-totals dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .vis-totals { justify-self: end; }
+.vis-address { font-style: normal; margin-top: .25rem; }
+.vis-payment dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; margin: 0; }
+.vis-payment dt { color: var(--muted); }
+.vis-payment dd { margin: 0; }
 .vis-parties { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 .vis-parties h3 { margin: 0 0 .25rem; font-size: 1rem; }
 .vis-parties p { margin: .1rem 0; }
