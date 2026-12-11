@@ -57,9 +57,26 @@ after the fix about 0.6 s per chunk). Explanation: with no statistics for the co
 `finding_events` and `finding_document_links` with an index on `(tenant_id, company_id, …)` filtered on `id`, so every check scanned the
 company's findings.
 
-Memory: reconciliation keeps both sides of the period in memory (deserialized documents). The peak was 1.34 GB here and 1.79 GB in the
-earlier run, which included a failed attempt. The Fargate worker is therefore sized at 4 GB. A streaming reconciliation is not
-implemented, which limits a single company-period to a few hundred thousand documents per worker task.
+Memory: reconciliation keeps both sides of the period in memory. The peak was 1.34 GB here and 1.79 GB in the earlier run, which
+included a failed attempt.
+
+**Re-measured 2026-12-11** (same machine type, same commands; raw output `raw/benchmark-20261211-0851.*`), after the worker started
+keeping only the header fields reconciliation reads (`ReconProjection`, proven equivalent by `ReconProjectionTests`). Both workers were
+run back to back against identical synthetic data:
+
+| Worker | Findings | Reconciliation time | Worker peak RSS |
+|---|---:|---:|---:|
+| before (commit 13f4398, full documents) | 200 000 | 38.0 s | 1 342 MB |
+| after (slim documents) | 200 000 | 34.0 s | 974 MB |
+
+A 27 % lower peak. The rest is mostly the 200 000 findings with their evidence and the merge against existing findings, which still
+happen in memory. The Fargate worker stays at 4 GB. A streaming reconciliation is not implemented, which limits a single company-period
+to a few hundred thousand documents per worker task.
+
+The benchmark tool now resets the synthetic office's monthly usage counter before each import: since the monthly document allowance,
+311 000 documents in one office exceed every plan's hard cap (PRO: 108 000) and imports were correctly refused with
+`PLAN_DOCUMENT_LIMIT`. Latency in these runs (p95 113–116 ms, same API build in both) is higher than the 2026-12-09 figures below
+because of the machine's state that day; it was not investigated and is not attributed to this change.
 
 ## List latency: 20 concurrent users, 60 s after a 10 s warm-up
 

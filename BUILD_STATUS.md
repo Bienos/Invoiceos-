@@ -250,7 +250,7 @@ not yet measured on RDS/Fargate.
   Terraform test 11/11 (2 new runs); cost estimate ≈ 784 USD/month (S3 prices from the official price list, 2026-12-10).
 - Open security/operations items from the threat model and runbooks: no external
   `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set). `pg_dump` uses the optional read-only `invoiceos_backup` role (BYPASSRLS; RDS support for granting BYPASSRLS not verified).
-- Reconciliation holds both sides of a company-period in memory (peak 1.34 GB at 200k documents; 1.79 GB in a run with a failed first attempt); worker task sized 4 GB.
+- Reconciliation holds both sides of a company-period in memory, now as slim header-only documents (`ReconProjection`, 2026-12-11; equivalence proven by `ReconProjectionTests`, mutation-checked): peak worker RSS at 100k vs 100k documents fell from 1 342 MB to 974 MB measured back to back (34.0 s vs 38.0 s, 200 000 findings each). Findings and the merge are still in memory; no streaming reconciliation; worker task sized 4 GB. Unit 168/168, integration 124/124.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, document visualization/PDF, ERP import,
   reconciliation + review + month-end, audit, billing to the DEMO simulator, four-eyes chart/rule-set approval, key rotation and a
   support request; bank matching, ERP export/confirmation, plans/payment and AI suggestions are covered by API integration tests only.
