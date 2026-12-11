@@ -57,6 +57,35 @@ public static class FindingCodes
 
 public sealed record ReconRecord(string RecordId, ReconSide Side, NormalizedDocument Doc);
 
+/// <summary>Memory-bounded input for reconciliation. The engine and the finding merge read only the header fields kept here; lines,
+/// names, validation issues, source paths and raw text are dropped (statuses are kept, so Missing/Invalid stay distinguishable).
+/// <c>ReconProjectionTests</c> prove the result (findings, evidence hashes, result hash) is identical with full documents.</summary>
+public static class ReconProjection
+{
+    public static NormalizedDocument Slim(NormalizedDocument d) => new()
+    {
+        Source = d.Source,
+        SchemaVersion = string.Intern(d.SchemaVersion),
+        ParserVersion = string.Intern(d.ParserVersion),
+        KsefNumber = Strip(d.KsefNumber),
+        InvoiceNumber = Strip(d.InvoiceNumber),
+        DocumentType = Strip(d.DocumentType, intern: true),
+        IssuerNip = Strip(d.IssuerNip),
+        IssueDate = Strip(d.IssueDate),
+        Currency = Strip(d.Currency, intern: true),
+        GrossTotal = Strip(d.GrossTotal),
+        CorrectedKsefNumbers = d.CorrectedKsefNumbers.Count == 0 ? [] : d.CorrectedKsefNumbers.ToArray(),
+        Direction = d.Direction,
+        PostingState = d.PostingState,
+        OutOfKsefScope = d.OutOfKsefScope,
+    };
+
+    private static FieldValue<T> Strip<T>(FieldValue<T> f) => new(f.Status, f.Value, null, null);
+
+    private static FieldValue<string> Strip(FieldValue<string> f, bool intern) =>
+        new(f.Status, intern && f.Value is not null ? string.Intern(f.Value) : f.Value, null, null);
+}
+
 /// <summary>Coverage of one source snapshot. Only COMPLETE coverage permits confident "missing" claims.</summary>
 public sealed record SourceCoverage(CoverageStatus Status, DateOnly? PeriodFrom, DateOnly? PeriodTo, IReadOnlySet<DocumentDirection> Directions, string? Reason)
 {

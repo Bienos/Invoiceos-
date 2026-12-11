@@ -181,7 +181,7 @@ public sealed class ReconRunProcessor(TimeProvider time)
         await foreach (var (id, json) in s.QueryStreamAsync<(Guid, string)>(sql, param).WithCancellation(s.Ct))
         {
             var doc = DocumentWriter.Deserialize(json) ?? throw new InvalidOperationException("normalized document unreadable");
-            list.Add(new ReconRecord(id.ToString(), side, doc));
+            list.Add(new ReconRecord(id.ToString(), side, ReconProjection.Slim(doc)));
         }
         return list;
     }
