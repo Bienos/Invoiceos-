@@ -6,7 +6,7 @@ import { DataTable, ErrorBox, Field, Loading, LoadMore, Notice, Page, Tag } from
 import { useCompanies, useScope } from "../app/data";
 import { dateTime, integer } from "../lib/format";
 
-const actorKinds: Record<string, string> = { user: "użytkownik", system: "system", worker: "proces w tle", webhook: "webhook", unknown: "nieznany" };
+const actorKinds: Record<string, string> = { user: "użytkownik", system: "system", worker: "proces w tle", webhook: "webhook", operator: "operator wsparcia", unknown: "nieznany" };
 
 export default function AuditPage() {
   const { officeId } = useScope();

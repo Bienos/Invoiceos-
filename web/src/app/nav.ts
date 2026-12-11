@@ -21,6 +21,7 @@ export const NAV: NavItem[] = [
   { key: "audit", label: "Audyt", hotkey: "a", scope: "office", path: "audit" },
   { key: "security", label: "Bezpieczeństwo", hotkey: "s", scope: "office", path: "security" },
   { key: "plans", label: "Plany", hotkey: "p", scope: "office", path: "plans" },
+  { key: "support", label: "Pomoc", hotkey: "h", scope: "office", path: "support" },
 ];
 
 export function hrefFor(item: NavItem, officeId: string, companyId: string | null): string {

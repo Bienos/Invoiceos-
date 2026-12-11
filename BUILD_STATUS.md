@@ -18,7 +18,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP4 | API/BFF (OIDC cookie + CSRF, Dev auth for local/tests only), authz, endpoints for all modules, OpenAPI contract + drift test | done |
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
 | WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
-| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (10/10, axe 0 violations, no CSP violations; includes UI invoice issuance to the DEMO KSeF simulator, two-user four-eyes approval of a chart of accounts and rule set, and office key rotation); benchmarks measured (`docs/perf/benchmark-report.md`) |
+| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (11/11, axe 0 violations, no CSP violations; includes UI invoice issuance to the DEMO KSeF simulator, two-user four-eyes approval of a chart of accounts and rule set, office key rotation and a support request); benchmarks measured (`docs/perf/benchmark-report.md`) |
 | WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI runs on GitHub on every push: all 11 jobs green in run 48511274340 (commit 40bedc1, 2026-12-10; audit anchoring) — .NET build/unit/integration, web, CodeQL ×2, Terraform, secret/vuln/IaC scan + SBOM, 5 container image builds with Trivy gate (earlier runs failed that gate on glibc CVE-2026-136270, fixed by applying Ubuntu security updates in the runtime stage); `infra/aws` Terraform validated + `terraform test` 11/11 (mocked provider, never applied; objects on S3, no EFS); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
 
 ## Verified results (exact commands)
@@ -222,7 +222,17 @@ not yet measured on RDS/Fargate.
   FORCE RLS on two tables inside its own transaction; a first version silently found no rows because the owner cannot see tenant rows,
   caught by `TelemetryTests` and mutation-checked). Operator report: `InvoiceOS.Migrator telemetry-report [--days N]` (runbook §10).
   `TelemetryTests` 4; integration 117/117; Compose: migrations applied, report printed, backfill inserted 16 milestones with counters
-  unchanged. Not measured: support cost (no support-request feature).
+  unchanged. Support cost is measured since 0035 (next entry).
+- Support requests (DROP-ONE §7 "support", migration 0035, 2026-12-11): "Pomoc" page (nav `g h`) where a member files a request
+  (category, optional company they can access, subject, message; warning against pasting sensitive data) and sees status, the answer
+  and whether support has read it. RLS: own requests; office-scope members see all of the office's; the insert policy forbids
+  pre-set answers or filing for someone else; the runtime role has no UPDATE and cannot call the operator functions. At most 20 open
+  requests per member. Operators use `InvoiceOS.Migrator support-list|support-open|support-answer` (owner connection); opening and
+  answering write `operator` entries (with the operator name) into the office's own audit chain, which still verifies. Each request
+  increments the aggregate `support_request` counter shown by `telemetry-report`. Rows are erased with the office (added to
+  `TenantErasureTests`). `SupportRequestTests` 6; unit 158/158, integration 123/123, web typecheck/lint/Vitest 33/33, E2E 11/11
+  (new step 6d, axe 0) on rebuilt migrator/api/worker images; Compose: 0035 applied, operator list/open/answer exercised, audit shows
+  `support.request_created` (user), `support.read_by_operator` and `support.answered_and_closed` (operator), report counts 1.
 - S3 blob store (G-2, 2026-12-10): `S3BlobStore` selected by `Platform:BlobBucket` (optional prefix, SSE-KMS key); write-once with
   If-None-Match, SHA-256 checksum, missing blob = FileNotFound (so readers racing a re-encryption follow the object), idempotent delete,
   prefix listing for the storage check. `S3BlobStoreTests` (2, LocalStack): contract, plus encrypted round trip, key retirement and
@@ -258,6 +268,6 @@ not yet measured on RDS/Fargate.
 - Gateway export payload retention: 24 h (sealed at rest, purged by the read gateway).
 
 ## Next work
-Open items in the Known gaps list (age-based document retention, operator UI, support-request feature);
+Open items in the Known gaps list (age-based document retention, operator UI — support operators use the CLI);
 legal grace period for office erasure; legal retention for audit anchors;
 product approval of the document-allowance tolerance; everything in `docs/release/release-checklist.md` that needs external parties.

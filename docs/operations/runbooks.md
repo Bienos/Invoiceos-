@@ -302,11 +302,28 @@ with legal counsel; minimum 1). Proposal and approval work while it is disabled;
 - What is counted: `office_created`, `trial_started` (subscription inserted as Trialing), the first time an office reaches each
   milestone (`first_company`, `first_connection`, `first_import`, `first_sync`, `first_recon`, `first_rule_set`, `first_invoice`;
   derived from `app.onboarding_steps`, so at most once per office), `subscription_activated`, and `weekly_active_office` (offices
-  with an active member who signed in during the last 7 days, refreshed hourly by the worker). `support_request` is defined but
-  nothing records it: there is no support-request feature yet.
+  with an active member who signed in during the last 7 days, refreshed hourly by the worker). `support_request` (each new support
+  request, since 0035; support cost = requests per week, see §11).
 - Nothing else: no office, user, NIP, amount or free text; metric names are CHECK-constrained. DEMO offices are counted like any
   other, so on an environment with demos the numbers include them.
 - Compose: `docker compose -f infra/local/compose.yaml run --rm --no-deps migrate telemetry-report --days 7`.
+
+## 11. Support requests (migration 0035)
+
+Members file requests on the **Pomoc** page (category, optional company they can access, subject ≤200, message ≤4000). They see
+their own requests; office-scope members (owner, security admin) see all of the office's. At most 20 open requests per member.
+The page warns not to paste invoices, account numbers, passwords, tokens or login codes.
+
+Operators work them with the migrator (owner connection; never with the runtime role, which is refused `42501`):
+- `support-list [--status OPEN|ANSWERED|CLOSED]` (default OPEN): metadata only (id, office, category, subject, status, whether read).
+- `support-open --id <uuid> --operator "<name>"`: prints the message. **Each open is written to the office's own audit log**
+  (`support.read_by_operator`, actor kind `operator`, operator name in details) and the customer sees "Odczytane przez wsparcie".
+- `support-answer --id <uuid> --operator "<name>" --answer "<text>" [--close true]`: one answer per request (a closed request is
+  refused), audited as `support.answered` / `support.answered_and_closed`; the member sees it on the Pomoc page.
+- Operator names are free text (3–100 chars) recorded for accountability; use your real name, not a shared account.
+- Do not copy request contents into external tickets, chat or AI tools. If a request contains credentials or customer data, answer
+  asking the customer to rotate/withdraw them; the row is erased with the office (§9), there is no separate deletion.
+- Compose: `docker compose -f infra/local/compose.yaml run --rm --no-deps migrate support-list`.
 
 ## 8. Gap register (operations)
 | Id | Gap |

@@ -145,6 +145,7 @@ public static class DependencyInjection
         services.AddSingleton<SubscriptionService>();
         services.AddSingleton<IdentityService>();
         services.AddSingleton<OfficeService>();
+        services.AddSingleton<SupportService>();
         services.AddSingleton<CompanyService>();
         services.AddSingleton<WebhookService>();
         services.AddSingleton<DocumentService>();

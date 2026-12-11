@@ -44,6 +44,7 @@ public sealed class TenantErasureTests(PostgresFixture pg)
         var csv = Encoding.UTF8.GetBytes("id;nr;waluta;brutto;data;status\nE1;FV/1;PLN;10,00;2026-11-05;Z\nE2;FV/2;PLN;20,00;2026-11-06;B\n");
         await c.UploadAsync($"/api/o/{o}/c/{co}/imports", "ERP_NEUTRAL", "erp.csv", csv,
             ImportCorrectnessTests.Json(ImportCorrectnessTests.ErpManifest(csv, 2)));
+        await c.PostAsync($"/api/o/{o}/support-requests", new { category = "OTHER", subject = "Zgłoszenie DEMO", message = "Syntetyczna treść.", companyId = co });
         await host.DrainJobsAsync();
         return (o, co);
     }
@@ -63,7 +64,7 @@ public sealed class TenantErasureTests(PostgresFixture pg)
         Assert.NotEmpty(keys);
         foreach (var k in keys) Assert.True(await blobs.ExistsAsync(k, ct), k);
         var before = await RowsAsync(o);
-        Assert.True(before.ContainsKey("documents") && before.ContainsKey("audit_log") && before.ContainsKey("tenant_keys"), string.Join(",", before.Keys));
+        Assert.True(before.ContainsKey("documents") && before.ContainsKey("audit_log") && before.ContainsKey("tenant_keys") && before.ContainsKey("support_requests"), string.Join(",", before.Keys));
 
         // External anchors exist for the office before the erasure.
         var anchorRoot = Path.Combine(pg.BlobRoot, "anchors-" + Guid.NewGuid().ToString("N")[..8]);

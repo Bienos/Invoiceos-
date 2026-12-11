@@ -770,6 +770,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/o/{officeId}/support-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    officeId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SupportRequestDto"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    officeId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SupportRequestCreate"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["IdResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/o/{officeId}/subscription": {
         parameters: {
             query?: never;
@@ -5894,6 +5956,31 @@ export interface components {
             /** Format: int64 */
             documentImportCap: number;
             documentVolumeLevel: string;
+        };
+        SupportRequestCreate: {
+            category: string;
+            subject: string;
+            message: string;
+            /** Format: uuid */
+            companyId: null | string;
+        };
+        SupportRequestDto: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            companyId: null | string;
+            category: string;
+            subject: string;
+            message: string;
+            status: string;
+            /** Format: date-time */
+            createdAt: string;
+            answer: null | string;
+            answeredBy: null | string;
+            /** Format: date-time */
+            answeredAt: null | string;
+            readByOperator: boolean;
+            mine: boolean;
         };
         SyncCursorDto: {
             /** Format: uuid */

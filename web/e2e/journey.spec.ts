@@ -577,6 +577,28 @@ test("6a. security: the owner rotates the office data key; existing files stay r
   expect(await original.text()).toContain("<Faktura");
 });
 
+test("6d. support: a member files a support request and sees it pending, with the privacy warning", async () => {
+  const testInfo = test.info();
+  const subject = `Synchronizacja DEMO ${Date.now()}`;
+  await nav("Pomoc").click();
+  await expect(page.getByRole("heading", { name: "Pomoc", level: 1 })).toBeVisible();
+  await expect(page.getByText("Nie wpisuj danych wrażliwych")).toBeVisible();
+  await page.getByLabel("Kategoria").selectOption("KSEF");
+  await page.getByLabel("Temat").fill(subject);
+  await page.getByLabel("Opis problemu").fill("Syntetyczny opis problemu z testu E2E.");
+  await page.getByRole("button", { name: "Wyślij zgłoszenie" }).click();
+  await expect(toast()).toContainText("Wysłano zgłoszenie");
+  const row = page.getByRole("row").filter({ hasText: subject });
+  await expect(row).toContainText("oczekuje");
+  await row.getByRole("button", { name: "Pokaż" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Syntetyczny opis problemu z testu E2E.");
+  await expect(dialog).toContainText("Brak odpowiedzi.");
+  await checkA11y(page, "support", testInfo);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});
+
 test("7. security smoke: CSP header on the SPA and no CSP violations during the journey", async ({ request }) => {
   for (const path of ["/", `/o/${officeId}/today`, "/login"]) {
     const res = await request.get(path);

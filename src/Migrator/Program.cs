@@ -1,4 +1,5 @@
 using InvoiceOS.Infrastructure.Database;
+using InvoiceOS.Infrastructure.Features.Organization;
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 
@@ -93,6 +94,29 @@ try
                 Console.WriteLine($"{e.Id} {e.Status,-18} office={e.TenantId} {e.Reason,-16} ticket={e.Ticket} by {e.ProposedBy}/{e.DecidedBy ?? "-"} executed={(e.ExecutedAt is { } x ? x.ToString("u", CultureInfo.InvariantCulture) : "-")} blobs={e.BlobsErased?.ToString(CultureInfo.InvariantCulture) ?? "-"}");
             return 0;
         }
+        case "support-list":
+        {
+            foreach (var r in await SupportOperations.ListAsync(Required(cfg, "Database:Owner"), cfg["status"] is { Length: > 0 } st ? st : "OPEN", cts.Token))
+                Console.WriteLine($"{r.Id} {r.Status,-8} {r.CreatedAt.ToString("u", CultureInfo.InvariantCulture)} office={r.TenantId} {r.Category,-14} read={(r.ReadByOperator ? "yes" : "no")} \"{r.Subject}\"");
+            return 0;
+        }
+        case "support-open":
+        {
+            var r = await SupportOperations.OpenAsync(Required(cfg, "Database:Owner"), Guid.Parse(Required(cfg, "id")), Required(cfg, "operator"), cts.Token);
+            Console.WriteLine($"{r.Id} {r.Status} office={r.TenantId} {r.Category} {r.CreatedAt.ToString("u", CultureInfo.InvariantCulture)}");
+            Console.WriteLine($"Subject: {r.Subject}");
+            Console.WriteLine(r.Message);
+            if (r.Answer is not null) Console.WriteLine($"--- answer ---{Environment.NewLine}{r.Answer}");
+            Console.WriteLine("(This read was recorded in the office's audit log.)");
+            return 0;
+        }
+        case "support-answer":
+        {
+            await SupportOperations.AnswerAsync(Required(cfg, "Database:Owner"), Guid.Parse(Required(cfg, "id")), Required(cfg, "operator"), Required(cfg, "answer"),
+                bool.Parse(cfg["close"] ?? "false"), cts.Token);
+            Console.WriteLine($"Support request {cfg["id"]} answered{(bool.Parse(cfg["close"] ?? "false") ? " and closed" : "")}.");
+            return 0;
+        }
         case "telemetry-report":
         {
             var days = int.Parse(cfg["days"] ?? "30", CultureInfo.InvariantCulture);
@@ -110,7 +134,7 @@ try
             return 0;
         }
         default:
-            Console.Error.WriteLine("Usage: InvoiceOS.Migrator bootstrap-roles | migrate | erasure-propose --office ID --reason CONTRACT_ENDED|CUSTOMER_REQUEST --ticket REF --operator NAME | erasure-approve|erasure-reject|erasure-cancel --id ID --operator NAME | erasure-list | outage-propose --mode M --start YYYY-MM-DD [--end D] [--total-failure true] --reference URL --environment E --operator NAME | outage-approve|outage-reject --id ID --operator NAME | outage-close --id ID --end D --operator NAME | outage-list | telemetry-report [--days N]");
+            Console.Error.WriteLine("Usage: InvoiceOS.Migrator bootstrap-roles | migrate | erasure-propose --office ID --reason CONTRACT_ENDED|CUSTOMER_REQUEST --ticket REF --operator NAME | erasure-approve|erasure-reject|erasure-cancel --id ID --operator NAME | erasure-list | outage-propose --mode M --start YYYY-MM-DD [--end D] [--total-failure true] --reference URL --environment E --operator NAME | outage-approve|outage-reject --id ID --operator NAME | outage-close --id ID --end D --operator NAME | outage-list | telemetry-report [--days N] | support-list [--status OPEN|ANSWERED|CLOSED] | support-open --id ID --operator NAME | support-answer --id ID --operator NAME --answer TEXT [--close true]");
             return 2;
     }
 }

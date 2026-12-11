@@ -107,6 +107,11 @@ public static class OfficeEndpoints
         o.MapPost("/security/data-key/rotate", (Guid officeId, RequestScope u, OfficeService offices, CancellationToken ct) =>
             u.Run(officeId, offices.RotateDataKeyAsync, ct)).WithTags("Security");
 
+        o.MapGet("/support-requests", (Guid officeId, RequestScope u, SupportService support, CancellationToken ct) => u.Run(officeId, support.ListAsync, ct))
+            .WithTags("Support");
+        o.MapPost("/support-requests", async (Guid officeId, SupportRequestCreate r, RequestScope u, SupportService support, CancellationToken ct) =>
+            new IdResponse(await u.Run(officeId, s => support.CreateAsync(s, r), ct))).WithTags("Support");
+
         o.MapGet("/subscription", (Guid officeId, RequestScope u, SubscriptionService subs, CancellationToken ct) => u.Run(officeId, subs.GetAsync, ct));
         o.MapGet("/usage", (Guid officeId, RequestScope u, SubscriptionService subs, CancellationToken ct) => u.Run(officeId, subs.UsageAsync, ct));
         o.MapPost("/subscription/checkout", async (Guid officeId, CheckoutRequest r, RequestScope u, IServiceProvider sp, CancellationToken ct) =>

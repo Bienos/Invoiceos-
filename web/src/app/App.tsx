@@ -23,6 +23,7 @@ const MonthEndPage = lazy(() => import("../pages/MonthEnd"));
 const AuditPage = lazy(() => import("../pages/Audit"));
 const SecurityPage = lazy(() => import("../pages/Security"));
 const PlansPage = lazy(() => import("../pages/Plans"));
+const SupportPage = lazy(() => import("../pages/Support"));
 const CompanySettingsPage = lazy(() => import("../pages/CompanySettings"));
 
 function RequireAuth() {
@@ -74,6 +75,7 @@ export function App() {
           <Route path="audit" element={<S><AuditPage /></S>} />
           <Route path="security" element={<S><SecurityPage /></S>} />
           <Route path="plans" element={<S><PlansPage /></S>} />
+          <Route path="support" element={<S><SupportPage /></S>} />
           <Route path="go/:section" element={<CompanyPicker />} />
           <Route path="c/:companyId" element={<CompanyGate />}>
             <Route index element={<Navigate to="documents" replace />} />
