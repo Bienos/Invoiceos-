@@ -18,7 +18,7 @@ Rule: only results actually observed are recorded here. "Not verified" means not
 | WP4 | API/BFF (OIDC cookie + CSRF, Dev auth for local/tests only), authz, endpoints for all modules, OpenAPI contract + drift test | done |
 | WP5 | Worker host, KSeF read/write gateways (official SDK adapter + InvoiceOS DEMO simulator), send ledger, reconciliation | done except live MF verification (external blocker below) |
 | WP6 | React Polish UI (all sections, types generated from the OpenAPI contract) | done; typecheck, lint, 32 Vitest tests |
-| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (11/11, axe 0 violations, no CSP violations; includes UI invoice issuance to the DEMO KSeF simulator, two-user four-eyes approval of a chart of accounts and rule set, office key rotation and a support request); benchmarks measured (`docs/perf/benchmark-report.md`) |
+| WP7 | Compose stack, Keycloak MFA realm, seed, Playwright E2E, benchmarks | Compose + Keycloak verified; Playwright journey green (14/14, axe 0 violations, no CSP violations; includes UI invoice issuance to the DEMO KSeF simulator, bank matching, two-user four-eyes approval of a chart of accounts and rule set, ERP export and confirmation, office key rotation, a support request and a DEMO plan payment); benchmarks measured (`docs/perf/benchmark-report.md`) |
 | WP8 | Terraform (no apply), CI, scans/SBOM, docs, acceptance matrix, release checklist | CI runs on GitHub on every push: all 11 jobs green in run 48511274340 (commit 40bedc1, 2026-12-10; audit anchoring) — .NET build/unit/integration, web, CodeQL ×2, Terraform, secret/vuln/IaC scan + SBOM, 5 container image builds with Trivy gate (earlier runs failed that gate on glibc CVE-2026-136270, fixed by applying Ubuntu security updates in the runtime stage); `infra/aws` Terraform validated + `terraform test` 11/11 (mocked provider, never applied; objects on S3, no EFS); threat model, privacy/DPA draft, incident response, runbooks, local restore drill, ADRs, cost model, tax-rule register, acceptance matrix (`docs/release/acceptance-matrix.md`), release checklist (`docs/release/release-checklist.md`) |
 
 ## Verified results (exact commands)
@@ -144,6 +144,11 @@ not yet measured on RDS/Fargate.
   KRS/REGON/BDO). Still labelled as not being the invoice nor the MF visualization; omitted: Podmiot3, transport and new-vehicle
   details, Zalacznik, advance-payment data, per-line extras. No KOD I on received documents. `Fa3DetailsTests` 10 (variants
   XSD-validated), unit 172/172, integration 124/124, E2E 11/11 (axe 0) on a rebuilt api image.
+- E2E steps added 2026-12-11: 5b bank (synthetic CSV statement paying a synced DEMO invoice → „Propozycja” → confirmed in the
+  transaction dialog; a payment without a reference is not proposed), 6e ERP export (rules applied to the period, proposals approved,
+  export downloaded and hash-checked, confirmation built from the exported proposal ids/hashes, imported, proposals and export shown as
+  confirmed), 6f plans (largest plan chosen, DEMO payment simulated, subscription active). E2E 14/14 (axe 0), run twice in a row on
+  Compose (second run in the same office, plan already current).
   Tests: `DocumentVisualizationTests` (2), `Fa3DetailsTests` (6, including XSD validation of the variants), Vitest `decimalText`,
   E2E step 3 (page with address and payment section, axe, Chromium `page.pdf` produces a PDF). Unit 164/164, integration 124/124,
   E2E 11/11 on a rebuilt api image.
@@ -257,8 +262,10 @@ not yet measured on RDS/Fargate.
   `ObjectCipher` needs crypto review (F-6), no age-based retention of single documents/invoices (office erasure exists, migration 0030, disabled until the legal period is set). `pg_dump` uses the optional read-only `invoiceos_backup` role (BYPASSRLS; RDS support for granting BYPASSRLS not verified).
 - Reconciliation holds both sides of a company-period in memory, now as slim header-only documents (`ReconProjection`, 2026-12-11; equivalence proven by `ReconProjectionTests`, mutation-checked): peak worker RSS at 100k vs 100k documents fell from 1 342 MB to 974 MB measured back to back (34.0 s vs 38.0 s, 200 000 findings each). Findings and the merge are still in memory; no streaming reconciliation; worker task sized 4 GB. Unit 168/168, integration 124/124.
 - E2E journey covers auth (password + TOTP), onboarding, DEMO KSeF connection + sync, document visualization/PDF, ERP import,
-  reconciliation + review + month-end, audit, billing to the DEMO simulator, four-eyes chart/rule-set approval, key rotation and a
-  support request; bank matching, ERP export/confirmation, plans/payment and AI suggestions are covered by API integration tests only.
+  reconciliation + review + month-end, bank statement matching (CSV import, proposal, human confirmation), audit, billing to the DEMO
+  simulator, four-eyes chart/rule-set approval (rule set in active mode), ERP export (approval, neutral buffer file download checked
+  against its SHA-256, confirmation file import, status „zaksięgowanie potwierdzone”), key rotation, a support request and a DEMO
+  plan payment; AI suggestions are covered by API integration tests only.
 
 ## Unavailable integrations / external blockers
 - KSeF credentials (token or certificate with an NIP context) for MF TEST/PROD: not available. The SDK adapter (`src/KsefGatewayCore/SdkKsefAdapter.cs`)

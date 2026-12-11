@@ -2,7 +2,9 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { freshTotp } from "./support/totp";
-import { addAmounts, buildErpPackage, syntheticNip, type ErpRow } from "./support/erp";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { addAmounts, amountText, buildErpPackage, syntheticNip, type ErpRow } from "./support/erp";
 import { a11yFindings, checkA11y, watchCsp } from "./support/guards";
 
 /**
@@ -27,6 +29,8 @@ let officeId = "";
 let companyId = "";
 let period = { from: "", to: "" };
 let erpRows: ErpRow[] = [];
+/** A synced DEMO invoice that the synthetic bank statement in step 5b pays. */
+let paidInvoice = { invoiceNumber: "", gross: "", currency: "", issueDate: "" };
 
 const nav = (name: string) => page.getByRole("navigation", { name: "Sekcje" }).getByRole("link", { name, exact: true });
 const toast = () => page.locator(".toasts[role=status]");
@@ -228,6 +232,7 @@ test("4. import: neutral ERP v1 package (CSV + manifest) uploaded through the UI
   expect(ksef.every((d) => d.isDemo)).toBe(true);
   period = { from: ksef[0]!.issueDate!, to: ksef[ksef.length - 1]!.issueDate! };
   const buyerNip = ksef[0]!.buyerNip ?? "";
+  paidInvoice = { invoiceNumber: ksef[0]!.invoiceNumber!, gross: addAmounts(String(ksef[0]!.grossTotal), "0"), currency: ksef[0]!.currency!, issueDate: ksef[0]!.issueDate! };
   const missingInErp = ksef[ksef.length - 2]!; // left out of the ERP export on purpose → MISSING_IN_ERP
   const amountDiffers = ksef[1]!; // gross +10.00 in ERP → AMOUNT_MISMATCH
   erpRows = ksef.filter((d) => d !== missingInErp).map((d, i) => ({
@@ -352,6 +357,47 @@ test("5. guard: reconciliation, finding review with a reason, month-end readines
   await readiness.getByRole("button", { name: "Generuj raport zamknięcia" }).click();
   await expect(toast()).toContainText("Wygenerowano raport");
   await expect(page.getByRole("table", { name: "Raporty zamknięcia miesiąca" }).locator("tbody tr")).toHaveCount(1);
+});
+
+test("5b. bank: a synthetic CSV statement is imported, the payment is proposed for the DEMO invoice and confirmed by a person", async () => {
+  const testInfo = test.info();
+  expect(paidInvoice.invoiceNumber, "step 4 picks the invoice to pay").not.toBe("");
+  const csv = "externalRef;bookingDate;amount;currency;counterpartyName;remittance\n"
+    + `E2E-${RUN}-T1;${paidInvoice.issueDate};-${amountText(paidInvoice.gross)};${paidInvoice.currency};DEMO Dostawca;Zapłata za ${paidInvoice.invoiceNumber}\n`
+    + `E2E-${RUN}-T2;${paidInvoice.issueDate};-17,00;PLN;Inny DEMO;Opłata bez referencji\n`;
+  await nav("Integracje").click();
+  await page.getByRole("tab", { name: "Importy" }).click();
+  await page.getByLabel("Rodzaj").selectOption("BANK_CSV");
+  await page.getByLabel("Plik", { exact: true }).setInputFiles({ name: `wyciag-${RUN}.csv`, mimeType: "text/csv", buffer: Buffer.from(csv, "utf8") });
+  await page.getByRole("button", { name: "Importuj" }).click();
+  await expect(toast()).toContainText("Plik przyjęty i zaszyfrowany.");
+  const job = page.getByRole("table", { name: "Importy" }).getByRole("row").filter({ hasText: "Wyciąg CSV (neutralny)" });
+  await expect(job).toContainText("Zakończony", { timeout: 90_000 });
+  await expect(job).not.toContainText("odrzuceniami");
+
+  await nav("Uzgodnienia").click();
+  await page.getByRole("tab", { name: "Bank" }).click();
+  await expect(page.getByRole("table", { name: "Wyciągi bankowe" }).locator("tbody tr")).toHaveCount(1);
+  const txs = page.getByRole("table", { name: "Transakcje bankowe" });
+  const paid = txs.locator("tbody tr").filter({ hasText: paidInvoice.invoiceNumber });
+  await expect(paid).toContainText("Propozycja");
+  await expect(txs.locator("tbody tr").filter({ hasText: "Opłata bez referencji" })).not.toContainText("Propozycja");
+  await checkA11y(page, "reconciliation-bank", testInfo);
+
+  // A proposal has no effect until a person confirms it.
+  await paid.getByRole("button", { name: "Szczegóły" }).click();
+  const dlg = page.getByRole("dialog", { name: "Transakcja bankowa" });
+  const link = dlg.getByRole("table", { name: "Powiązania z dokumentami" }).locator("tbody tr");
+  await expect(link).toHaveCount(1);
+  await expect(link).toContainText(paidInvoice.invoiceNumber);
+  await expect(link).toContainText("PROPOSED");
+  await checkA11y(page, "reconciliation-bank-transaction", testInfo);
+  await dlg.getByRole("button", { name: "Potwierdź propozycje" }).click();
+  await expect(toast()).toContainText("Potwierdzono dopasowanie.");
+  await expect(link).toContainText("CONFIRMED");
+  await expect(dlg.getByRole("button", { name: "Potwierdź propozycje" })).toBeDisabled();
+  await dlg.getByRole("button", { name: /Zamknij/ }).first().click();
+  await expect(paid).toContainText("Potwierdzona");
 });
 
 test("6. audit: the log shows the actions performed and the hash chain verifies", async () => {
@@ -544,6 +590,8 @@ test("6c. four-eyes: chart of accounts and a rule set are submitted by the owner
     await rs.getByRole("button", { name: "Uruchom symulację" }).click();
     await expect(toast()).toContainText(/Symulacja: \d+ dokumentów/);
     await expect(rs.getByRole("button", { name: "Wyślij do zatwierdzenia" })).toBeEnabled();
+    // Active mode, so that step 6e can approve and export real (non-shadow) proposals.
+    await rs.getByLabel("Tryb po zatwierdzeniu").selectOption("ACTIVE");
     await rs.getByLabel("Uzasadnienie").first().fill("Pierwsza wersja reguł (E2E).");
     await rs.getByRole("button", { name: "Wyślij do zatwierdzenia" }).click();
     await expect(toast()).toContainText("Wysłano do zatwierdzenia przez drugą osobę.");
@@ -553,15 +601,84 @@ test("6c. four-eyes: chart of accounts and a rule set are submitted by the owner
     await approveFirstPending("Zestaw reguł dekretacji");
     await checkA11y(reviewer, "approvals-reviewer", testInfo);
 
-    // Approved in shadow mode (the default): proposals without effects.
+    // Approved in the requested active mode (proposals still wait for a person: the automation policy is off).
     await expect(async () => {
       await reload();
       await page.getByRole("tab", { name: "Zestawy reguł" }).click();
-      await expect(page.getByRole("table", { name: "Wersje zestawu reguł" }).getByRole("row").nth(1)).toContainText("Tryb cienia", { timeout: 2_000 });
+      await expect(page.getByRole("table", { name: "Wersje zestawu reguł" }).getByRole("row").nth(1)).toContainText("Aktywny", { timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
   } finally {
     await reviewerContext.close();
   }
+});
+
+test("6e. ERP: approved postings are exported to the neutral buffer file and marked posted only by the ERP confirmation", async () => {
+  test.setTimeout(240_000);
+  const testInfo = test.info();
+  await nav("Księgowość").click();
+  await page.getByRole("button", { name: "Zastosuj reguły do okresu…" }).click();
+  const apply = page.getByRole("dialog", { name: "Zastosuj reguły do okresu" });
+  await apply.getByLabel("Od", { exact: true }).fill(period.from);
+  await apply.getByLabel("Do", { exact: true }).fill(period.to);
+  await apply.getByRole("button", { name: "Zastosuj", exact: true }).click();
+  await expect(toast()).toContainText("Zlecono zastosowanie reguł.");
+
+  // The worker applies the active rule set; every proposal waits for review (the automation policy is off).
+  const table = page.getByRole("table", { name: "Propozycje dekretacji" });
+  const proposals = table.locator("tbody tr").filter({ hasText: "Propozycja" });
+  await expect(async () => {
+    await reload();
+    await expect(proposals.first()).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 120_000, intervals: [3_000] });
+  const n = await proposals.count();
+  for (let i = 0; i < n; i++) {
+    await expect(proposals.nth(i)).toContainText("Do przeglądu");
+    await proposals.nth(i).getByRole("checkbox", { name: "Zaznacz wiersz" }).check();
+  }
+  await expect(page.getByText(`Zaznaczono: ${n}`)).toBeVisible();
+  await checkA11y(page, "accounting-postings", testInfo);
+  await page.getByRole("toolbar", { name: "Decyzje" }).getByRole("button", { name: "Zatwierdź" }).click();
+  await expect(toast()).toContainText(`Zastosowano dla ${n}.`);
+
+  await page.getByRole("tab", { name: "Eksport do ERP" }).click();
+  await page.getByRole("button", { name: "Eksportuj zatwierdzone dekretacje" }).click();
+  await expect(toast()).toContainText(`Przygotowano plik bufora: ${n} dekretacji.`);
+  const exportRow = page.getByRole("table", { name: "Eksporty do bufora ERP" }).locator("tbody tr").first();
+  await expect(exportRow).toContainText("Wygenerowany — do pobrania");
+  await checkA11y(page, "accounting-erp-exports", testInfo);
+  const [download] = await Promise.all([page.waitForEvent("download"), exportRow.getByRole("link", { name: "Pobierz" }).click()]);
+  const bytes = readFileSync((await download.path())!);
+  const exports = (await (await page.request.get(`/api/o/${officeId}/c/${companyId}/postings/exports`)).json()) as { contentSha256: string; proposalCount: number }[];
+  expect(exports[0]!.proposalCount).toBe(n);
+  expect(createHash("sha256").update(bytes).digest("hex"), "the downloaded file is exactly the hashed export").toBe(exports[0]!.contentSha256);
+
+  // The ERP side is simulated by a confirmation file built from the exported proposal ids and hashes (nothing is written to any ERP).
+  const [header, ...lines] = bytes.toString("utf8").split("\r\n").filter((l) => l.length > 0);
+  const cols = header!.split(";");
+  const idCol = cols.indexOf("proposal_id");
+  const hashCol = cols.indexOf("proposal_hash");
+  expect(idCol).toBeGreaterThanOrEqual(0);
+  const exported = [...new Map(lines.map((l) => { const c = l.split(";"); return [c[idCol]!, c[hashCol]!] as const; })).entries()];
+  expect(exported.length).toBe(n);
+  const confirmation = "proposal_id;proposal_hash;result;erp_reference\n"
+    + exported.map(([id, hash], i) => `${id};${hash};POSTED;PK/E2E/${RUN}/${i + 1}`).join("\n") + "\n";
+  await testInfo.attach("posting-confirmation.csv", { body: confirmation, contentType: "text/csv" });
+
+  await nav("Integracje").click();
+  await page.getByRole("tab", { name: "Importy" }).click();
+  await page.getByLabel("Rodzaj").selectOption("POSTING_CONFIRMATION");
+  await page.getByLabel("Plik", { exact: true }).setInputFiles({ name: `potwierdzenie-${RUN}.csv`, mimeType: "text/csv", buffer: Buffer.from(confirmation, "utf8") });
+  await page.getByRole("button", { name: "Importuj" }).click();
+  await expect(toast()).toContainText("Plik przyjęty i zaszyfrowany.");
+  const job = page.getByRole("table", { name: "Importy" }).getByRole("row").filter({ hasText: "Potwierdzenie księgowania z ERP" });
+  await expect(job).toContainText("Zakończony", { timeout: 90_000 });
+  await expect(job).not.toContainText("odrzuceniami");
+
+  await nav("Księgowość").click();
+  await page.getByLabel("Status").selectOption("POSTING_CONFIRMED");
+  await expect(table.locator("tbody tr")).toHaveCount(n);
+  await page.getByRole("tab", { name: "Eksport do ERP" }).click();
+  await expect(page.getByRole("table", { name: "Eksporty do bufora ERP" }).locator("tbody tr").first()).toContainText("Potwierdzony w całości");
 });
 
 test("6a. security: the owner rotates the office data key; existing files stay readable", async () => {
@@ -601,6 +718,29 @@ test("6d. support: a member files a support request and sees it pending, with th
   await checkA11y(page, "support", testInfo);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+});
+
+test("6f. plans: a plan is chosen and paid through the DEMO payment simulation (no money is charged)", async () => {
+  const testInfo = test.info();
+  // The largest plan, so that companies created by earlier runs in this office stay within its limits.
+  const plans = (await (await page.request.get("/api/plans")).json()) as { code: string; name: string; maxActiveCompanies: number }[];
+  const plan = [...plans].sort((a, b) => b.maxActiveCompanies - a.maxActiveCompanies)[0]!;
+  await nav("Plany").click();
+  await expect(page.getByRole("heading", { name: "Plany i rozliczenia", level: 1 })).toBeVisible();
+  await checkA11y(page, "plans", testInfo);
+  const card = page.getByRole("article", { name: new RegExp(`^${plan.name}`) });
+  await card.getByRole("button", { name: /Wybierz plan|Odnów \/ opłać/ }).click();
+  const dlg = page.getByRole("dialog", { name: "Płatność DEMO" });
+  await expect(dlg.getByText("To nie jest prawdziwa płatność")).toBeVisible();
+  await expect(dlg).toContainText(plan.code);
+  await checkA11y(page, "plans-demo-checkout", testInfo);
+  await dlg.getByRole("button", { name: "Symuluj udaną płatność" }).click();
+  await expect(toast()).toContainText("Płatność DEMO zakończona — plan aktywny.");
+  await expect(dlg).toBeHidden();
+  await expect(card.getByText("obecny", { exact: true })).toBeVisible();
+  const subscription = page.getByRole("region", { name: "Subskrypcja" }).or(page.locator("section").filter({ has: page.getByRole("heading", { name: "Subskrypcja" }) })).first();
+  await expect(subscription).toContainText("Aktywna");
+  await expect(subscription).toContainText(plan.name);
 });
 
 test("7. security smoke: CSP header on the SPA and no CSP violations during the journey", async ({ request }) => {
