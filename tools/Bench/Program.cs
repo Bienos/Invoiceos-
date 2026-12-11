@@ -174,6 +174,17 @@ static async Task WaitReadyAsync(string url)
 
 async Task<ImportResult> ImportAsync(Session s, Guid office, Guid co, string kind, string fileName, byte[] file, byte[]? manifest, string label)
 {
+    // The benchmark deliberately loads more documents into one office than any plan allows in a month (311k vs the PRO hard cap of
+    // 108k). It measures capacity, not plan enforcement (covered by DocumentAllowance unit tests and integration tests), so the
+    // synthetic benchmark office's monthly usage counter is reset before each import through the admin connection. Outside this tool
+    // nothing resets the counter.
+    await using (var admin = new NpgsqlConnection(With(null, null)))
+    {
+        await admin.OpenAsync();
+        await using var reset = new NpgsqlCommand("UPDATE app.usage_monthly SET documents_ingested = 0 WHERE tenant_id = @t", admin);
+        reset.Parameters.AddWithValue("t", office);
+        await reset.ExecuteNonQueryAsync();
+    }
     sampler.BeginPhase(label);
     var sw = Stopwatch.StartNew();
     var id = await s.UploadAsync($"/api/o/{office}/c/{co}/imports", kind, fileName, file, manifest);
