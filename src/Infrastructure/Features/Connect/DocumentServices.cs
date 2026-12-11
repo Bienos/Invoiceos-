@@ -38,7 +38,19 @@ public sealed record DocumentVisualization(Guid Id, string Source, string Direct
     VisDetails? Details);
 /// <summary>Addresses and payment terms read at display time from the hash-verified FA(3) original (<see cref="Fa3Details"/>); null for
 /// sources without an XML original. Bank accounts are masked.</summary>
-public sealed record VisDetails(VisAddress? Seller, VisAddress? Buyer, VisPayment? Payment);
+public sealed record VisDetails(VisAddress? Seller, VisAddress? Buyer, VisPayment? Payment, IReadOnlyList<VisAnnotation>? Annotations,
+    VisCorrection? Correction, VisSettlement? Settlement, VisTerms? Terms, IReadOnlyList<VisKeyValue> AdditionalDescriptions, VisFooter? Footer);
+public sealed record VisAnnotation(string Element, VisValue Text, IReadOnlyList<VisValue> Details);
+public sealed record VisCorrection(VisValue Reason, VisValue TypeCode, VisValue TypeLabel);
+public sealed record VisAmount(VisValue Amount, VisValue Reason);
+public sealed record VisSettlement(IReadOnlyList<VisAmount> Charges, VisValue ChargesTotal, IReadOnlyList<VisAmount> Deductions, VisValue DeductionsTotal,
+    VisValue DueAmount, VisValue OverpaidToSettle);
+public sealed record VisReference(VisValue Date, VisValue Number);
+public sealed record VisTerms(IReadOnlyList<VisReference> Contracts, IReadOnlyList<VisReference> Orders, IReadOnlyList<VisValue> BatchNumbers, VisValue DeliveryTerms,
+    VisValue ContractRate, VisValue ContractCurrency, int TransportEntries);
+public sealed record VisKeyValue(VisValue LineNo, VisValue Key, VisValue Value);
+public sealed record VisRegister(VisValue FullName, VisValue Krs, VisValue Regon, VisValue Bdo);
+public sealed record VisFooter(IReadOnlyList<VisValue> Texts, IReadOnlyList<VisRegister> Registers);
 public sealed record VisAddress(VisValue CountryCode, VisValue Line1, VisValue Line2);
 public sealed record VisDueDate(VisValue Date, VisValue Description);
 public sealed record VisPayment(VisValue Paid, VisValue PaidDate, VisValue PartialPaymentMarker, IReadOnlyList<VisDueDate> DueDates, VisValue FormCode,
@@ -158,9 +170,20 @@ public sealed class DocumentService(ObjectStorage storage)
         if (r is null) return null;
         static VisAddress? A(Fa3Address? a) => a is null ? null : new VisAddress(V(a.CountryCode), V(a.Line1), V(a.Line2));
         var p = r.Payment;
+        static List<VisAmount> Am(IReadOnlyList<Fa3Amount> a) => a.Select(x => new VisAmount(V(x.Amount), V(x.Reason))).ToList();
+        static List<VisReference> Rf(IReadOnlyList<Fa3Reference> a) => a.Select(x => new VisReference(V(x.Date), V(x.Number))).ToList();
+        var st = r.Settlement;
+        var t = r.Terms;
         return new VisDetails(A(r.Seller), A(r.Buyer), p is null ? null : new VisPayment(V(p.Paid), V(p.PaidDate), V(p.PartialPaymentMarker),
             p.DueDates.Select(x => new VisDueDate(V(x.Date), V(x.Description))).ToList(), V(p.FormCode), V(p.FormLabel), V(p.OtherFormDescription),
-            p.BankAccountsMasked.Select(x => V(x)).ToList()));
+            p.BankAccountsMasked.Select(x => V(x)).ToList()),
+            r.Annotations?.Select(a => new VisAnnotation(a.Element, V(a.Text), a.Details.Select(d => V(d)).ToList())).ToList(),
+            r.Correction is { } c ? new VisCorrection(V(c.Reason), V(c.TypeCode), V(c.TypeLabel)) : null,
+            st is null ? null : new VisSettlement(Am(st.Charges), V(st.ChargesTotal), Am(st.Deductions), V(st.DeductionsTotal), V(st.DueAmount), V(st.OverpaidToSettle)),
+            t is null ? null : new VisTerms(Rf(t.Contracts), Rf(t.Orders), t.BatchNumbers.Select(x => V(x)).ToList(), V(t.DeliveryTerms), V(t.ContractRate),
+                V(t.ContractCurrency), t.TransportEntries),
+            (r.AdditionalDescriptions ?? []).Select(k => new VisKeyValue(V(k.LineNo), V(k.Key), V(k.Value))).ToList(),
+            r.Footer is { } f ? new VisFooter(f.Texts.Select(x => V(x)).ToList(), f.Registers.Select(g => new VisRegister(V(g.FullName), V(g.Krs), V(g.Regon), V(g.Bdo))).ToList()) : null);
     }
 
     internal static VisValue V<T>(FieldValue<T> f, bool derived = false) => f.Status switch

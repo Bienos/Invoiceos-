@@ -123,6 +123,9 @@ public class DocumentVisualizationTests(PostgresFixture db)
         Assert.Equal(("6", "Przelew"), (d.Payment.FormCode.Value, d.Payment.FormLabel.Value));
         Assert.EndsWith("1111", Assert.Single(d.Payment.BankAccountsMasked).Value);
         Assert.DoesNotContain("73111111111111111111111111", JsonSerializer.Serialize(d), StringComparison.Ordinal);
+        Assert.Equal("53.63", d.Settlement!.DueAmount.Value);
+        Assert.Equal("0000099999", Assert.Single(d.Footer!.Registers).Krs.Value);
+        Assert.Empty(d.Annotations!);
 
         // A tampered blob fails integrity verification instead of showing altered data.
         var key = await db.AdminScalarAsync<string>("SELECT storage_key FROM app.objects WHERE id = @objectId", new { objectId });

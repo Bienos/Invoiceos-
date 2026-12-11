@@ -100,4 +100,97 @@ public class Fa3DetailsTests
     [InlineData("12345678", 8, "", "")]
     public void Account_masking_matches_bank_statement_policy(string raw, int dots, string head, string tail) =>
         Assert.Equal(head + new string('•', dots) + tail, Fa3Details.Mask(raw, "/x").Value);
+    private static XDocument ValidFa(Action<XElement> edit)
+    {
+        var doc = Sample();
+        edit(doc.Root!.Element(Ns + "Fa")!);
+        var bytes = Encoding.UTF8.GetBytes(doc.ToString(SaveOptions.DisableFormatting));
+        Assert.DoesNotContain(Fa3SchemaValidator.Validate(bytes), i => i.Code == "XSD_ERROR");
+        return doc;
+    }
+
+    [Fact]
+    public void Official_sample_settlement_descriptions_footer_and_no_annotations()
+    {
+        var r = Fa3Details.Extract(Sample())!;
+        Assert.NotNull(r.Annotations);
+        Assert.Empty(r.Annotations!);                                // every marker is "2" / *N in the sample
+        Assert.Null(r.Correction);
+        Assert.Null(r.Terms);
+        var st = r.Settlement!;
+        Assert.Equal((0.00m, "Odsetki"), (st.Charges.Single().Amount.Value, st.Charges.Single().Reason.Value));
+        Assert.Equal((0.00m, "Nadpłata"), (st.Deductions.Single().Amount.Value, st.Deductions.Single().Reason.Value));
+        Assert.Equal(53.63m, st.DueAmount.Value);
+        Assert.Equal(FieldStatus.NotApplicable, st.OverpaidToSettle.Status);
+        var d = Assert.Single(r.AdditionalDescriptions!);
+        Assert.Equal("Informacja o akcyzie", d.Key.Value);
+        Assert.Equal(FieldStatus.NotApplicable, d.LineNo.Status);
+        Assert.Equal("Kapiał zakładowy 5 000 000", Assert.Single(r.Footer!.Texts).Value);   // as in the source, typo included
+        var reg = Assert.Single(r.Footer.Registers);
+        Assert.Equal(("0000099999", "999999999", "000099999"), (reg.Krs.Value, reg.Regon.Value, reg.Bdo.Value));
+        Assert.Equal(FieldStatus.NotApplicable, reg.FullName.Status);
+    }
+
+    [Fact]
+    public void Annotations_quote_the_schema_wording_and_transaction_terms_are_read()
+    {
+        var doc = ValidFa(fa =>
+        {
+            var a = fa.Element(Ns + "Adnotacje")!;
+            a.Element(Ns + "P_16")!.Value = "1";
+            a.Element(Ns + "P_18A")!.Value = "1";
+            a.Element(Ns + "Zwolnienie")!.ReplaceNodes(new XElement(Ns + "P_19", "1"), new XElement(Ns + "P_19A", "art. 43 ust. 1 pkt 37"));
+            a.Element(Ns + "PMarzy")!.ReplaceNodes(new XElement(Ns + "P_PMarzy", "1"), new XElement(Ns + "P_PMarzy_3_1", "1"));
+            fa.Element(Ns + "Platnosc")!.AddAfterSelf(new XElement(Ns + "WarunkiTransakcji",
+                new XElement(Ns + "Umowy", new XElement(Ns + "DataUmowy", "2026-01-10"), new XElement(Ns + "NrUmowy", "U/1")),
+                new XElement(Ns + "Zamowienia", new XElement(Ns + "NrZamowienia", "Z/7")),
+                new XElement(Ns + "NrPartiiTowaru", "P-1"),
+                new XElement(Ns + "WarunkiDostawy", "FCA"),
+                new XElement(Ns + "KursUmowny", "4.2512"),
+                new XElement(Ns + "WalutaUmowna", "EUR")));
+        });
+        var r = Fa3Details.Extract(doc)!;
+        var texts = r.Annotations!.ToDictionary(x => x.Element, x => x.Text.Value);
+        Assert.Equal("metoda kasowa", texts["P_16"]);
+        Assert.Equal("mechanizm podzielonej płatności", texts["P_18A"]);
+        Assert.Equal("procedura marży - towary używane", texts["P_PMarzy"]);
+        Assert.DoesNotContain("P_17", texts.Keys);                  // "2" = no annotation
+        var z = r.Annotations!.Single(x => x.Element == "P_19");
+        Assert.Equal("przepis ustawy albo aktu wydanego na jej podstawie: art. 43 ust. 1 pkt 37", Assert.Single(z.Details).Value);
+        var t = r.Terms!;
+        Assert.Equal((new DateOnly(2026, 1, 10), "U/1"), (t.Contracts.Single().Date.Value, t.Contracts.Single().Number.Value));
+        Assert.Equal(FieldStatus.NotApplicable, t.Orders.Single().Date.Status);
+        Assert.Equal("Z/7", t.Orders.Single().Number.Value);
+        Assert.Equal(("P-1", "FCA", 4.2512m, "EUR", 0), (t.BatchNumbers.Single().Value, t.DeliveryTerms.Value, t.ContractRate.Value, t.ContractCurrency.Value, t.TransportEntries));
+    }
+
+    [Fact]
+    public void Correction_reason_and_type_use_the_schema_labels()
+    {
+        var doc = ValidFa(fa =>
+        {
+            var kind = fa.Element(Ns + "RodzajFaktury")!;
+            kind.Value = "KOR";
+            kind.AddAfterSelf(
+                new XElement(Ns + "PrzyczynaKorekty", "Błędna cena"),
+                new XElement(Ns + "TypKorekty", "2"),
+                new XElement(Ns + "DaneFaKorygowanej",
+                    new XElement(Ns + "DataWystFaKorygowanej", "2026-02-01"),
+                    new XElement(Ns + "NrFaKorygowanej", "FV/1/2026"),
+                    new XElement(Ns + "NrKSeFN", "1")));
+        });
+        var c = Fa3Details.Extract(doc)!.Correction!;
+        Assert.Equal("Błędna cena", c.Reason.Value);
+        Assert.Equal(("2", "Korekta skutkująca w dacie wystawienia faktury korygującej"), (c.TypeCode.Value, c.TypeLabel.Value));
+    }
+
+    [Fact]
+    public void Marker_values_outside_the_schema_are_invalid_not_interpreted()
+    {
+        var doc = Sample();
+        doc.Root!.Element(Ns + "Fa")!.Element(Ns + "Adnotacje")!.Element(Ns + "P_17")!.Value = "7";
+        var a = Fa3Details.Extract(doc)!.Annotations!.Single(x => x.Element == "P_17");
+        Assert.Equal(FieldStatus.Invalid, a.Text.Status);
+        Assert.Null(a.Text.Value);
+    }
 }

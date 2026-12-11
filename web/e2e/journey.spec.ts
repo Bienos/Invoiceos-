@@ -208,6 +208,7 @@ test("3. connect: DEMO KSeF read connection, sync, synthetic documents listed wi
   // Addresses and payment terms are read from the hash-verified original (the DEMO simulator's FA(3) XML).
   await expect(page.locator("address.vis-address").first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Płatność", level: 3 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Adnotacje", level: 3 })).toBeVisible();
   await expect(page.getByRole("button", { name: "Drukuj / zapisz jako PDF" })).toBeVisible();
   await checkA11y(page, "document-visualization", testInfo);
   const pdf = await page.pdf({ format: "A4" });

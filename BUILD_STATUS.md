@@ -136,9 +136,14 @@ not yet measured on RDS/Fargate.
   Zaplacono/DataZaplaty, ZnacznikZaplatyCzesciowej, TerminPlatnosci Termin or TerminOpis, FormaPlatnosci 1–7 with the XSD labels or
   PlatnoscInna/OpisPlatnosci, RachunekBankowy/NrRB masked like bank statements) are read at view time from the hash-verified original
   (`Fa3Details`, names checked against `schemat_FA(3)_v1-0E.xsd`; unknown form codes and bad dates are INVALID, not guessed; a
-  tampered blob fails instead of showing altered data). It is still labelled as not being the invoice nor the MF visualization and
-  omits annotations (Adnotacje), settlement (Rozliczenie), transaction terms and other FA(3) sections, so it is not a complete
-  FA(3) visualization. No KOD I on received documents.
+  tampered blob fails instead of showing altered data). Also read the same way since 2026-12-11 (second step): annotations
+  (Adnotacje P_16/P_17/P_18/P_18A/P_23 shown only for value 1, wording quoted from the XSD documentation where it prescribes words;
+  Zwolnienie P_19 with P_19A/B/C basis; P_22; PMarzy with its sub-procedures; values other than 1/2 are INVALID), correction reason and
+  TypKorekty (XSD labels), settlement (Rozliczenie: charges, deductions, totals, DoZaplaty/DoRozliczenia), transaction terms
+  (contracts, orders, batches, Incoterms, contract rate; transport only counted), DodatkowyOpis and the footer (StopkaFaktury,
+  KRS/REGON/BDO). Still labelled as not being the invoice nor the MF visualization; omitted: Podmiot3, transport and new-vehicle
+  details, Zalacznik, advance-payment data, per-line extras. No KOD I on received documents. `Fa3DetailsTests` 10 (variants
+  XSD-validated), unit 172/172, integration 124/124, E2E 11/11 (axe 0) on a rebuilt api image.
   Tests: `DocumentVisualizationTests` (2), `Fa3DetailsTests` (6, including XSD validation of the variants), Vitest `decimalText`,
   E2E step 3 (page with address and payment section, axe, Chromium `page.pdf` produces a PDF). Unit 164/164, integration 124/124,
   E2E 11/11 on a rebuilt api image.

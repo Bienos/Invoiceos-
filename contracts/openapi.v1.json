@@ -10910,11 +10910,73 @@
           }
         }
       },
+      "VisAmount": {
+        "required": [
+          "amount",
+          "reason"
+        ],
+        "type": "object",
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/VisValue"
+          }
+        }
+      },
+      "VisAnnotation": {
+        "required": [
+          "element",
+          "text",
+          "details"
+        ],
+        "type": "object",
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "text": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisValue"
+            }
+          }
+        }
+      },
+      "VisCorrection": {
+        "required": [
+          "reason",
+          "typeCode",
+          "typeLabel"
+        ],
+        "type": "object",
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "typeCode": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "typeLabel": {
+            "$ref": "#/components/schemas/VisValue"
+          }
+        }
+      },
       "VisDetails": {
         "required": [
           "seller",
           "buyer",
-          "payment"
+          "payment",
+          "annotations",
+          "correction",
+          "settlement",
+          "terms",
+          "additionalDescriptions",
+          "footer"
         ],
         "type": "object",
         "properties": {
@@ -10947,6 +11009,61 @@
                 "$ref": "#/components/schemas/VisPayment"
               }
             ]
+          },
+          "annotations": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/VisAnnotation"
+            }
+          },
+          "correction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisCorrection"
+              }
+            ]
+          },
+          "settlement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisSettlement"
+              }
+            ]
+          },
+          "terms": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisTerms"
+              }
+            ]
+          },
+          "additionalDescriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisKeyValue"
+            }
+          },
+          "footer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisFooter"
+              }
+            ]
           }
         }
       },
@@ -10961,6 +11078,46 @@
             "$ref": "#/components/schemas/VisValue"
           },
           "description": {
+            "$ref": "#/components/schemas/VisValue"
+          }
+        }
+      },
+      "VisFooter": {
+        "required": [
+          "texts",
+          "registers"
+        ],
+        "type": "object",
+        "properties": {
+          "texts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisValue"
+            }
+          },
+          "registers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisRegister"
+            }
+          }
+        }
+      },
+      "VisKeyValue": {
+        "required": [
+          "lineNo",
+          "key",
+          "value"
+        ],
+        "type": "object",
+        "properties": {
+          "lineNo": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "key": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "value": {
             "$ref": "#/components/schemas/VisValue"
           }
         }
@@ -11043,6 +11200,126 @@
             "items": {
               "$ref": "#/components/schemas/VisValue"
             }
+          }
+        }
+      },
+      "VisReference": {
+        "required": [
+          "date",
+          "number"
+        ],
+        "type": "object",
+        "properties": {
+          "date": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "number": {
+            "$ref": "#/components/schemas/VisValue"
+          }
+        }
+      },
+      "VisRegister": {
+        "required": [
+          "fullName",
+          "krs",
+          "regon",
+          "bdo"
+        ],
+        "type": "object",
+        "properties": {
+          "fullName": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "krs": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "regon": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "bdo": {
+            "$ref": "#/components/schemas/VisValue"
+          }
+        }
+      },
+      "VisSettlement": {
+        "required": [
+          "charges",
+          "chargesTotal",
+          "deductions",
+          "deductionsTotal",
+          "dueAmount",
+          "overpaidToSettle"
+        ],
+        "type": "object",
+        "properties": {
+          "charges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisAmount"
+            }
+          },
+          "chargesTotal": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "deductions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisAmount"
+            }
+          },
+          "deductionsTotal": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "dueAmount": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "overpaidToSettle": {
+            "$ref": "#/components/schemas/VisValue"
+          }
+        }
+      },
+      "VisTerms": {
+        "required": [
+          "contracts",
+          "orders",
+          "batchNumbers",
+          "deliveryTerms",
+          "contractRate",
+          "contractCurrency",
+          "transportEntries"
+        ],
+        "type": "object",
+        "properties": {
+          "contracts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisReference"
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisReference"
+            }
+          },
+          "batchNumbers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VisValue"
+            }
+          },
+          "deliveryTerms": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "contractRate": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "contractCurrency": {
+            "$ref": "#/components/schemas/VisValue"
+          },
+          "transportEntries": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },

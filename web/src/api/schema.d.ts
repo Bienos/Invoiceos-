@@ -6042,14 +6042,43 @@ export interface components {
             line1: components["schemas"]["VisValue"];
             line2: components["schemas"]["VisValue"];
         };
+        VisAmount: {
+            amount: components["schemas"]["VisValue"];
+            reason: components["schemas"]["VisValue"];
+        };
+        VisAnnotation: {
+            element: string;
+            text: components["schemas"]["VisValue"];
+            details: components["schemas"]["VisValue"][];
+        };
+        VisCorrection: {
+            reason: components["schemas"]["VisValue"];
+            typeCode: components["schemas"]["VisValue"];
+            typeLabel: components["schemas"]["VisValue"];
+        };
         VisDetails: {
             seller: null | components["schemas"]["VisAddress"];
             buyer: null | components["schemas"]["VisAddress"];
             payment: null | components["schemas"]["VisPayment"];
+            annotations: null | components["schemas"]["VisAnnotation"][];
+            correction: null | components["schemas"]["VisCorrection"];
+            settlement: null | components["schemas"]["VisSettlement"];
+            terms: null | components["schemas"]["VisTerms"];
+            additionalDescriptions: components["schemas"]["VisKeyValue"][];
+            footer: null | components["schemas"]["VisFooter"];
         };
         VisDueDate: {
             date: components["schemas"]["VisValue"];
             description: components["schemas"]["VisValue"];
+        };
+        VisFooter: {
+            texts: components["schemas"]["VisValue"][];
+            registers: components["schemas"]["VisRegister"][];
+        };
+        VisKeyValue: {
+            lineNo: components["schemas"]["VisValue"];
+            key: components["schemas"]["VisValue"];
+            value: components["schemas"]["VisValue"];
         };
         VisLine: {
             /** Format: int32 */
@@ -6070,6 +6099,34 @@ export interface components {
             formLabel: components["schemas"]["VisValue"];
             otherFormDescription: components["schemas"]["VisValue"];
             bankAccountsMasked: components["schemas"]["VisValue"][];
+        };
+        VisReference: {
+            date: components["schemas"]["VisValue"];
+            number: components["schemas"]["VisValue"];
+        };
+        VisRegister: {
+            fullName: components["schemas"]["VisValue"];
+            krs: components["schemas"]["VisValue"];
+            regon: components["schemas"]["VisValue"];
+            bdo: components["schemas"]["VisValue"];
+        };
+        VisSettlement: {
+            charges: components["schemas"]["VisAmount"][];
+            chargesTotal: components["schemas"]["VisValue"];
+            deductions: components["schemas"]["VisAmount"][];
+            deductionsTotal: components["schemas"]["VisValue"];
+            dueAmount: components["schemas"]["VisValue"];
+            overpaidToSettle: components["schemas"]["VisValue"];
+        };
+        VisTerms: {
+            contracts: components["schemas"]["VisReference"][];
+            orders: components["schemas"]["VisReference"][];
+            batchNumbers: components["schemas"]["VisValue"][];
+            deliveryTerms: components["schemas"]["VisValue"];
+            contractRate: components["schemas"]["VisValue"];
+            contractCurrency: components["schemas"]["VisValue"];
+            /** Format: int32 */
+            transportEntries: number;
         };
         VisValue: {
             value: null | string;
