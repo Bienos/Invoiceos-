@@ -11,6 +11,8 @@ import { a11yFindings, checkA11y, watchCsp } from "./support/guards";
  * Drop One core journey against the local Docker Compose stack, DEMO/synthetic data only:
  * auth (Keycloak password + TOTP) → office + DEMO company → DEMO KSeF connection + sync → neutral ERP import →
  * reconciliation, finding review, month-end readiness → audit log, with axe checks and CSP monitoring throughout.
+ * Needs the OIDC stack (the default local stack signs in without Keycloak):
+ *   INVOICEOS_AUTH_MODE=Oidc COMPOSE_PROFILES=oidc docker compose -f infra/local/compose.yaml up --build
  */
 
 const OWNER = { email: "wlasciciel@example.test", totpSecret: "synthetic-totp-owner-0001" };
@@ -65,6 +67,10 @@ test.beforeAll(async ({ browser }) => {
   context = await browser.newContext();
   page = await context.newPage();
   csp = watchCsp(page);
+  const { mode } = await (await page.request.get("/api/auth/session")).json();
+  if (mode !== "Oidc")
+    throw new Error(`This journey signs in through Keycloak, but the server runs Auth mode "${mode}". ` +
+      "Start the stack with INVOICEOS_AUTH_MODE=Oidc COMPOSE_PROFILES=oidc.");
 });
 
 test.afterAll(async () => {

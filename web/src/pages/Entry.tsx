@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, call, refreshCsrf } from "../api/client";
 import { useAction } from "../components/action";
-import { Empty, ErrorBox, Field, Loading, Notice, Page } from "../components/ui";
+import { Empty, ErrorBox, Field, Loading, Page } from "../components/ui";
 import { useCompanies, useSession } from "../app/data";
 import { NAV } from "../app/nav";
 import { money, integer } from "../lib/format";
@@ -12,47 +12,57 @@ function safeReturn(url: string | null): string {
   return url && url.startsWith("/") && !url.startsWith("//") && !url.includes("\\") ? url : "/";
 }
 
+/**
+ * Local development only: the server reports mode "Dev" solely when Auth:Mode=Dev, which the API refuses outside
+ * Development/Testing. In that mode there is no login screen; the synthetic identity below signs in automatically.
+ */
+const DEV_IDENTITY = { email: "dev-local@example.test", name: "Użytkownik lokalny (syntetyczny)" };
+
 export function LoginPage() {
   const session = useSession();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const returnUrl = safeReturn(params.get("returnUrl"));
-  const [email, setEmail] = useState("");
-  const [name, setName] = useState("");
-  const login = useAction(
+  const devSignIn = useAction(
     async () => {
-      await call(() => api.POST("/api/auth/dev-login", { body: { email, name: name || null } }));
+      await call(() => api.POST("/api/auth/dev-login", { body: { email: DEV_IDENTITY.email, name: DEV_IDENTITY.name } }));
       await refreshCsrf();
     },
     { onSuccess: async () => { await qc.invalidateQueries(); navigate(returnUrl); } },
   );
+  const startDevSignIn = devSignIn.mutate;
+  const dev = session.data?.mode === "Dev";
+  const devSignInNeeded = dev && session.data?.authenticated === false;
+  const devSignInStarted = useRef(false);
+  useEffect(() => {
+    // Once per mount: React's StrictMode double-invocation must not create a second server session.
+    if (devSignInNeeded && !devSignInStarted.current) {
+      devSignInStarted.current = true;
+      startDevSignIn(undefined);
+    }
+  }, [devSignInNeeded, startDevSignIn]);
   if (session.isPending) return <Loading text="Sprawdzanie sesji…" />;
   if (session.error) return <main className="centered"><ErrorBox error={session.error} onRetry={() => void session.refetch()} /></main>;
   if (session.data!.authenticated) return <Navigate to={returnUrl} replace />;
-  const dev = session.data!.mode === "Dev";
-  const submit = (e: FormEvent) => { e.preventDefault(); login.mutate(undefined); };
+  if (dev) {
+    return (
+      <main className="centered">
+        {devSignIn.error
+          ? <ErrorBox error={devSignIn.error} onRetry={() => startDevSignIn(undefined)} />
+          : <Loading text="Logowanie lokalne…" />}
+      </main>
+    );
+  }
   return (
     <main className="centered narrow-page">
       <Page title="Logowanie do InvoiceOS">
-        {dev ? (
-          <form onSubmit={submit} className="card">
-            <Notice tone="demo" title="Tryb deweloperski">
-              <p>Logowanie bez hasła dla tożsamości syntetycznych — dostępne wyłącznie lokalnie i w testach. W innych środowiskach serwer go nie udostępnia.</p>
-            </Notice>
-            <Field label="Adres e-mail (syntetyczny)">{(id) => <input id={id} type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
-            <Field label="Imię i nazwisko (opcjonalnie)">{(id) => <input id={id} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
-            {login.error && <ErrorBox error={login.error} />}
-            <div className="actions"><button type="submit" className="primary" disabled={login.isPending}>Zaloguj</button></div>
-          </form>
-        ) : (
-          <div className="card">
-            <p>Logowanie odbywa się u dostawcy tożsamości z wymaganym uwierzytelnianiem wieloskładnikowym.</p>
-            <div className="actions">
-              <a className="button primary" href={`/api/auth/login?returnUrl=${encodeURIComponent(returnUrl)}`}>Zaloguj się</a>
-            </div>
+        <div className="card">
+          <p>Logowanie odbywa się u dostawcy tożsamości z wymaganym uwierzytelnianiem wieloskładnikowym.</p>
+          <div className="actions">
+            <a className="button primary" href={`/api/auth/login?returnUrl=${encodeURIComponent(returnUrl)}`}>Zaloguj się</a>
           </div>
-        )}
+        </div>
       </Page>
     </main>
   );

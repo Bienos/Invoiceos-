@@ -2,9 +2,13 @@
 # Every secret below is a fixed, public, local-only value: it protects nothing and must never be reused anywhere else.
 # (The 256-bit keys are base64 of readable ASCII such as "synthetic-local-master-key------".)
 #
-#   docker compose -f infra/local/compose.yaml up --build        # http://localhost:8080 (login via Keycloak, TOTP required)
+#   docker compose -f infra/local/compose.yaml up --build        # http://localhost:8080 — no login: Dev auth, synthetic identity
 #
-# Users (password "Synthetic-Local-Only-1!", TOTP secrets in keycloak/invoiceos-local-realm.json — synthetic):
+# Login is temporarily removed for local use: Auth__Mode defaults to Dev (refused outside Development/Testing) and Keycloak
+# is not started. To run the real OIDC + TOTP login (needed by the Playwright journey in web/e2e):
+#   INVOICEOS_AUTH_MODE=Oidc COMPOSE_PROFILES=oidc docker compose -f infra/local/compose.yaml up --build
+#
+# OIDC users (password "Synthetic-Local-Only-1!", TOTP secrets in keycloak/invoiceos-local-realm.json — synthetic):
 #   wlasciciel@example.test, ksiegowy@example.test, weryfikator@example.test; nowy@example.test must enrol TOTP at first login.
 # Only the InvoiceOS DEMO KSeF simulator is enabled; MF TEST/PROD are not reachable from this stack.
 name: invoiceos-local
@@ -43,6 +47,7 @@ services:
     restart: "no"
 
   keycloak:
+    profiles: ["oidc"]
     image: quay.io/keycloak/keycloak:26.4@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007
     command: ["start-dev", "--import-realm", "--http-port=8080"]
     environment:
@@ -159,7 +164,8 @@ services:
       <<: *platform
       ASPNETCORE_ENVIRONMENT: Development
       Database__App: "Host=postgres;Database=invoiceos;Username=invoiceos_app;Password=synthetic-app-local-000001;Gss Encryption Mode=Disable"
-      Auth__Mode: Oidc
+      # Dev (default for local use, no login) or Oidc (Keycloak + TOTP; set INVOICEOS_AUTH_MODE=Oidc and COMPOSE_PROFILES=oidc).
+      Auth__Mode: ${INVOICEOS_AUTH_MODE:-Dev}
       Auth__Authority: "http://keycloak:8080/realms/invoiceos-local"
       Auth__ClientId: invoiceos-local
       Auth__ClientSecret: synthetic-local-oidc-client-secret-not-for-prod
@@ -171,7 +177,7 @@ services:
     volumes: ["blobs:/data/blobs"]
     depends_on:
       migrate: { condition: service_completed_successfully }
-      keycloak: { condition: service_healthy }
+      keycloak: { condition: service_healthy, required: false }
 
 volumes:
   pg: {}

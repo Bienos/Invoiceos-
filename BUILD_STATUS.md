@@ -1,6 +1,6 @@
 # Build status — InvoiceOS Drop One
 
-Last updated: 2026-12-09 (UTC). This file is the authoritative progress log across context windows.
+Last updated: 2026-12-12 (UTC). This file is the authoritative progress log across context windows.
 Rule: only results actually observed are recorded here. "Not verified" means not verified.
 
 ## Toolchain (verified in this workspace)
@@ -88,6 +88,30 @@ DEMO simulator only — no MF environment is contacted):
   DEMO never yields an MF link.
 - Regression: audit-detail guard no longer rejects SHA-256 hex containing ten consecutive digits (previously made ~1 in 20 invoice validations
   fail with 500); bare NIP/IBAN-like values are still refused.
+
+## Local login removed for now (2026-12-12)
+- Scope: the local stack only. `infra/local/compose.yaml` now defaults to `Auth:Mode=Dev` (`INVOICEOS_AUTH_MODE`, default `Dev`), which the
+  API already refuses outside Development/Testing. Keycloak sits behind compose profile `oidc` and is not started by default.
+- The SPA login page signs in the synthetic identity `dev-local@example.test` automatically when the server reports mode `Dev`. Outside
+  Dev the page keeps the identity-provider button.
+- Unchanged: the OIDC configuration, cookie/CSRF/session checks, the MFA requirement, and the startup guard that refuses Dev mode outside
+  Development/Testing (`src/Api/Security/AuthSetup.cs`). No backend code changed. Dev sessions report `mfa: false`.
+- Side effect: Logout returns to `/login`, which signs the local identity in again. Sessions are still revoked server-side.
+- The Playwright journey (`web/e2e/journey.spec.ts`) drives the Keycloak login and now stops with a clear error unless the stack runs as
+  `INVOICEOS_AUTH_MODE=Oidc COMPOSE_PROFILES=oidc docker compose -f infra/local/compose.yaml up --build`.
+- Verified (exact commands, 2026-12-12, `web/`):
+  - `npm ci` → exit 0
+  - `npm run typecheck` → exit 0 (app and e2e tsconfigs)
+  - `npm run lint` (`eslint . --max-warnings 0`) → exit 0
+  - `npm test` → 5 files, 35 tests passed (new `src/pages/LoginPage.test.tsx`: Dev sign-in runs once under StrictMode and continues to the
+    return URL; OIDC mode keeps the identity-provider link and never calls dev-login)
+  - `npm run build` → exit 0
+  - `npm run check:api` → exit 0
+  - `docker compose -f infra/local/compose.yaml config` → Auth__Mode `Dev`, no keycloak service; with `INVOICEOS_AUTH_MODE=Oidc COMPOSE_PROFILES=oidc` → Auth__Mode `Oidc`, keycloak present (config validation only)
+- Not verified: the compose stack at runtime, the Playwright journey, and the .NET build and tests. The Docker daemon was not reachable and
+  the .NET SDK is not installed in this workspace.
+- Next: a Dev-mode E2E journey (second identity via dev-login) is not written. Production OIDC is still the only mode allowed outside
+  Development/Testing.
 
 ## Benchmarks (measured, `docs/perf/benchmark-report.md`)
 4 vCPU / 16 GB, PostgreSQL 17 on the same host, synthetic data, 0 errors. ERP neutral import 10k rows 3.4 s, 100k rows 14.0 s; FA(3) XML
